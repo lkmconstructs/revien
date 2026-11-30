@@ -221,6 +221,51 @@ class GraphOperations:
             _audit_actor=construct_id,
         )
 
+    def revive_node(
+        self, node_id: str, reason: str = "", construct_id: str = ""
+    ) -> Optional[Node]:
+        """Undo a soft-invalidation: the node is live again, same id, edges
+        and history.
+
+        Clears ``invalidated_at`` and resets ``last_referenced`` to now, so
+        the next retention sweep does not archive it straight back. The
+        ``_invalidated_*`` metadata keys are dropped (a live node must not
+        read as retired) and the retirement is kept as ``_revived_from_*``
+        next to ``_revived_at`` / ``_revived_by`` / ``_revived_reason``. The
+        audit entry (op ``revive``) carries the before snapshot, so the
+        archive itself stays in the trail. Idempotent: a live node is
+        returned unchanged, with no audit entry.
+
+        This does not decide WHETHER a node should come back; callers own
+        that (dedup revives only housekeeping retirements, see
+        ``revien.ingestion.dedup.is_revivable``).
+        """
+        node = self.store.get_node(node_id)
+        if node is None:
+            return None
+        if node.invalidated_at is None:
+            return node
+
+        now = datetime.now(timezone.utc)
+        md = {k: v for k, v in node.metadata.items()
+              if k not in ("_invalidated_by", "_invalidated_reason",
+                           "_invalidated_at")}
+        md.update({
+            "_revived_at": now.isoformat(),
+            "_revived_by": construct_id,
+            "_revived_reason": reason,
+            "_revived_from_reason": node.metadata.get("_invalidated_reason", ""),
+            "_revived_from_at": node.invalidated_at.isoformat(),
+        })
+        return self.store.update_node(
+            node_id,
+            invalidated_at=None,
+            last_referenced=now,
+            metadata=md,
+            _audit_op="revive",
+            _audit_actor=construct_id,
+        )
+
     def invalidate_edge(
         self, edge_id: str, reason: str = "", construct_id: str = ""
     ) -> Optional[Edge]:
@@ -629,6 +674,21 @@ class GraphOperations:
                 return node
         return None
 
+    def find_nodes_by_label(
+        self, label: str, node_type: Optional[NodeType] = None,
+    ) -> List[Node]:
+        """Every node whose NORMALIZED label matches, newest first, live and
+        invalidated alike. ``find_node_by_label`` returns only the first of
+        these; dedup needs them all to prefer a live node over an archived
+        twin with the same label."""
+        from revien.graph.normalize import normalize_label
+        target = normalize_label(label)
+        return [
+            node for node in self.store.list_nodes(
+                node_type=node_type, limit=999999)
+            if normalize_label(node.label) == target
+        ]
+
     def find_nodes_by_label_fuzzy(
         self, label: str, max_distance: int = 5, min_ratio: float = 0.75,
         origin_runtime: Optional[Union[str, List[str]]] = None,
@@ -673,20 +733,24 @@ class GraphOperations:
         )
         return self.store.add_edge(edge)
 
-    def touch_node(self, node_id: str) -> Optional[Node]:
-        """Increment access_count and update last_accessed."""
+    def touch_node(self, node_id: str, referenced: bool = False) -> Optional[Node]:
+        """Increment access_count and update last_accessed.
+
+        ``referenced=True`` also resets ``last_referenced``, the clock the
+        retention sweep and confidence decay read. Dedup passes it when a
+        NEW unit mentions the node (somebody said it again); a recall or a
+        re-read of the same unit leaves the clock alone."""
         node = self.store.get_node(node_id)
         if node is None:
             return None
         # Bookkeeping bump (access_count / last_accessed). Audit of access is
         # owned by the engine's mark_used hook (op="access"); suppress the
         # generic "update" entry here to avoid flooding the trail on every recall.
-        return self.store.update_node(
-            node_id,
-            access_count=node.access_count + 1,
-            last_accessed=datetime.now(timezone.utc),
-            _audit_op=None,
-        )
+        now = datetime.now(timezone.utc)
+        fields = {"access_count": node.access_count + 1, "last_accessed": now}
+        if referenced:
+            fields["last_referenced"] = now
+        return self.store.update_node(node_id, _audit_op=None, **fields)
 
     def get_node_with_edges(self, node_id: str) -> Optional[Dict]:
         """Get a node with all its edges and connected node summaries."""

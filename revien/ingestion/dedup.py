@@ -39,6 +39,56 @@ def _has_negation(*texts: Optional[str]) -> bool:
     return any(_NEGATION_RE.search(t) for t in texts if t)
 
 
+# ── Merging into invalidated nodes ────────────────────────────────────────
+# A candidate that matches an existing node is either a RE-READ or a NEW
+# MENTION, told apart by node_provenance: if the unit writing the candidate
+# (a session, a vault note, a file, a keyed item; a one-off capture gets a
+# fresh synthetic unit) has already vouched for the node, this is the same
+# words read again, which the session adapters do on every sync of a growing
+# file. Otherwise somebody said it again, which is new evidence.
+#
+#                     re-read                 new mention
+#   live              merge                   merge, reset last_referenced
+#   archived (below)  merge, stays archived   revive, then merge
+#   retired (rest)    merge, stays retired    never matched: new node
+#
+# A re-read changes nothing about a node's standing: it must not revive an
+# archived node, keep a node fresh, or (the bug this table replaced) turn a
+# superseded claim into a new live node on every sync.
+#
+# Invalidation reasons that are housekeeping: the engine retired the node for
+# disuse, not because anyone said it was wrong. A new mention is the evidence
+# the housekeeping lacked, so dedup brings the node back. Every other
+# retirement (superseded by a newer fact, corrected or deleted in a distilled
+# note, a skill proposal declined, invalidated over the API, or no reason
+# recorded) stays retired: on a new mention the node is never matched, the
+# mention becomes a new node, and supersession decides what that node means.
+REVIVABLE_INVALIDATION_REASONS = frozenset({
+    "retention_archive",                  # GraphOperations._retention_sweep
+    "orphan: no edges at consolidation",  # consolidate._orphan_pass
+})
+
+REVIVE_ACTOR = "dedup:mentioned_again"
+
+
+def is_revivable(node: Node) -> bool:
+    """True when ``node`` is invalidated AND was retired by housekeeping, so a
+    fresh mention may bring it back. A live node is not revivable (there is
+    nothing to undo); a tombstone never is."""
+    if node.invalidated_at is None:
+        return False
+    if node.node_id.startswith(GraphOperations.TOMBSTONE_PREFIX):
+        return False
+    reason = (node.metadata or {}).get("_invalidated_reason", "")
+    return reason in REVIVABLE_INVALIDATION_REASONS
+
+
+# What _merge_into does with the node _pick chose (see the table above).
+REREAD = "reread"    # same unit again: touch only
+MENTION = "mention"  # new unit, live node: touch and reset last_referenced
+REVIVE = "revive"    # new unit, archived node: revive, then as MENTION
+
+
 class Deduplicator:
     """
     Deduplication engine for ingestion.
@@ -140,8 +190,16 @@ class Deduplicator:
         # reviewable surface for false merges ("Lincoln" the city absorbing
         # "Lincoln" the person is invisible to any surface rule; the audit
         # list is where a human catches it). Benches surface these per run.
-        existing = self._find_exact_match(candidate)
-        if existing:
+        #
+        # Every layer chooses among its matches with _pick (the re-read /
+        # new-mention table at the top of this module): a node this unit
+        # already vouched for, else a live node, else one archived by
+        # housekeeping (revived). A node retired by a person or a newer fact
+        # is matched only on a re-read; on a new mention the candidate falls
+        # through and becomes a new node.
+        hit = self._find_exact_match(candidate, unit_id)
+        if hit:
+            existing, action = hit
             if existing.label.lower() != candidate.label.lower():
                 self.store._record_node_audit(
                     existing.node_id,
@@ -149,16 +207,13 @@ class Deduplicator:
                     actor=f"{candidate.label!r} -> {existing.label!r}",
                     after_node=existing,
                 )
-            self.ops.touch_node(existing.node_id)
-            self._vouch(existing, candidate, unit_id)
-            return existing, False
+            return self._merge_into(existing, candidate, unit_id, action), False
 
         # 2. Fuzzy match (Levenshtein < 3), same type
-        existing = self._find_fuzzy_match(candidate)
-        if existing:
-            self.ops.touch_node(existing.node_id)
-            self._vouch(existing, candidate, unit_id)
-            return existing, False
+        hit = self._find_fuzzy_match(candidate, unit_id)
+        if hit:
+            existing, action = hit
+            return self._merge_into(existing, candidate, unit_id, action), False
 
         # 3. Semantic match (OPT-IN): paraphrases of the same claim
         # ("dislikes when pacing slows" / "felt the pacing died mid-book")
@@ -170,9 +225,9 @@ class Deduplicator:
         # audit entry — the reviewable surface for false merges, same
         # contract as normalized_merge above.
         if allow_semantic:
-            semantic_hit = self._find_semantic_match(candidate)
+            semantic_hit = self._find_semantic_match(candidate, unit_id)
             if semantic_hit is not None:
-                existing, cosine = semantic_hit
+                existing, cosine, action = semantic_hit
                 self.store._record_node_audit(
                     existing.node_id,
                     "semantic_merge",
@@ -182,13 +237,63 @@ class Deduplicator:
                     ),
                     after_node=existing,
                 )
-                self.ops.touch_node(existing.node_id)
-                self._vouch(existing, candidate, unit_id)
-                return existing, False
+                return self._merge_into(existing, candidate, unit_id, action), False
 
         # 4. No match — create new node
         stored = self.store.add_node(candidate, owner=owner)
         return stored, True
+
+    def _vouched_by(self, nodes: List[Node], unit_id: Optional[str]) -> set:
+        """Ids of the ``nodes`` that ``unit_id`` has already vouched for
+        (node_provenance). No unit means no record to read: nothing counts
+        as a re-read, every match is a new mention."""
+        if unit_id is None or not nodes:
+            return set()
+        rows = self.store.get_provenance_bulk([n.node_id for n in nodes])
+        return {nid for nid, prov in rows.items()
+                if any(p["unit_id"] == unit_id for p in prov)}
+
+    def _pick(
+        self, matches: List[Node], unit_id: Optional[str]
+    ) -> Optional[Tuple[Node, str]]:
+        """Choose the node ``matches`` (already filtered for type and
+        negation, in the layer's own order) should merge into, and what the
+        merge does: REREAD, MENTION or REVIVE (see the table at the top of
+        this module). None when only retired nodes matched and this unit
+        never vouched for any of them."""
+        if not matches:
+            return None
+        vouched = self._vouched_by(matches, unit_id)
+        reread = [n for n in matches if n.node_id in vouched]
+        if reread:
+            live = next((n for n in reread if n.invalidated_at is None), None)
+            return (live or reread[0]), REREAD
+        for node in matches:
+            if node.invalidated_at is None:
+                return node, MENTION
+        for node in matches:
+            if is_revivable(node):
+                return node, REVIVE
+        return None
+
+    def _merge_into(
+        self, existing: Node, candidate: Node, unit_id: Optional[str],
+        action: str,
+    ) -> Node:
+        """Merge ``candidate`` into ``existing`` as ``action`` says: REVIVE
+        brings an archived node back (which also resets last_referenced);
+        MENTION resets last_referenced, so the retention sweep sees the node
+        in use; REREAD only touches. Then record the vouch. Returns the node
+        as stored."""
+        if action == REVIVE:
+            existing = self.ops.revive_node(
+                existing.node_id,
+                reason=f"mentioned again as {candidate.label!r}",
+                construct_id=REVIVE_ACTOR,
+            ) or existing
+        self.ops.touch_node(existing.node_id, referenced=(action == MENTION))
+        self._vouch(existing, candidate, unit_id)
+        return existing
 
     def deduplicate_nodes(
         self, candidates: List[Node]
@@ -199,22 +304,29 @@ class Deduplicator:
             results.append(self.deduplicate_node(candidate))
         return results
 
-    def _find_exact_match(self, candidate: Node) -> Optional[Node]:
-        """Find a node with the exact same label and type."""
-        return self.ops.find_node_by_label(
+    def _find_exact_match(
+        self, candidate: Node, unit_id: Optional[str] = None
+    ) -> Optional[Tuple[Node, str]]:
+        """Find a node with the exact same (normalized) label and type,
+        chosen by _pick."""
+        return self._pick(self.ops.find_nodes_by_label(
             candidate.label, node_type=candidate.node_type
-        )
+        ), unit_id)
 
     def _find_semantic_match(
-        self, candidate: Node
-    ) -> Optional[Tuple[Node, float]]:
-        """Nearest same-type node at or above the cosine threshold, or None.
+        self, candidate: Node, unit_id: Optional[str] = None
+    ) -> Optional[Tuple[Node, float, str]]:
+        """Nearest same-type node at or above the cosine threshold, chosen
+        by _pick, with its cosine and merge action; or None.
 
         Constraints, in order of why they exist:
           * same node_type only — a preference never absorbs a fact, however
             close the embeddings sit (type carries claim semantics);
-          * invalidated (superseded) nodes never win — a retired claim must
-            not swallow its own replacement back out of existence;
+          * a retired node (superseded, corrected, deleted...) never absorbs
+            a new mention — a retired claim must not swallow its own
+            replacement back out of existence; a node archived by
+            housekeeping is taken only when no live node clears the
+            threshold (see _pick);
           * negation-marker parity (guard, default on) — contradictions go
             to supersession, not merge.
         """
@@ -229,6 +341,8 @@ class Deduplicator:
         if not text:
             return None
         candidate_negated = _has_negation(candidate.label, candidate.content)
+        qualifying: List[Node] = []
+        cosines = {}
         for node_id, cosine in sem.find_similar(
             text, top_k=self.SEMANTIC_DEDUP_TOP_K
         ):
@@ -237,16 +351,21 @@ class Deduplicator:
             node = self.store.get_node(node_id)
             if node is None or node.node_type != candidate.node_type:
                 continue
-            if getattr(node, "invalidated_at", None) is not None:
-                continue
             if self.negation_guard and _has_negation(
                 node.label, node.content
             ) != candidate_negated:
                 continue
-            return node, cosine
-        return None
+            qualifying.append(node)
+            cosines[node.node_id] = cosine
+        hit = self._pick(qualifying, unit_id)
+        if hit is None:
+            return None
+        node, action = hit
+        return node, cosines[node.node_id], action
 
-    def _find_fuzzy_match(self, candidate: Node) -> Optional[Node]:
+    def _find_fuzzy_match(
+        self, candidate: Node, unit_id: Optional[str] = None
+    ) -> Optional[Tuple[Node, str]]:
         """Find a similar node using Levenshtein distance and ratio matching.
 
         Negation-parity guard: "likes present tense" vs
@@ -262,10 +381,8 @@ class Deduplicator:
         )
 
         candidate_negated = _has_negation(candidate.label, candidate.content)
-        for match in matches:
-            if match.node_type != candidate.node_type:
-                continue
-            if _has_negation(match.label, match.content) != candidate_negated:
-                continue
-            return match
-        return None
+        return self._pick([
+            match for match in matches
+            if match.node_type == candidate.node_type
+            and _has_negation(match.label, match.content) == candidate_negated
+        ], unit_id)
