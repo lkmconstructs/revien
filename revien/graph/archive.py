@@ -57,6 +57,18 @@ def _is_tombstone(node_id: str) -> bool:
     return is_tombstone(node_id)
 
 
+def _guard(node: Node, rows: List[Dict]) -> Optional[str]:
+    """Why a node the unit vouched for is kept whoever else vouched for it:
+    pinned, curated, or ownership unproven. None: no such reason."""
+    if node.pinned:
+        return "pinned"
+    if (node.metadata or {}).get("curated"):
+        return "curated"
+    if any(is_unproven(r["unit_id"]) for r in rows):
+        return "unproven"
+    return None
+
+
 def _brief(node: Node) -> Dict:
     return {"node_id": node.node_id, "node_type": node.node_type.value,
             "label": node.label}
@@ -125,11 +137,14 @@ class ConversationArchive:
         prov = self.store.get_provenance_bulk(members) if members else {}
         unit_set = set(units)
 
-        # The unit's own stored records go first: they decide liveness.
+        # The unit's own stored records go first: they decide liveness. One
+        # the guards keep (a pinned imported message, say) is left to the
+        # loop below, which lists it as kept.
         take: Dict[str, Node] = {tid: target}
         for nid, n in nodes.items():
             if n is not None and not _is_tombstone(nid) and _is_holder(n) \
-                    and nid != tid and n.invalidated_at is None:
+                    and nid != tid and n.invalidated_at is None \
+                    and _guard(n, prov.get(nid, [])) is None:
                 take[nid] = n
         archiving = set(take)
 
@@ -148,15 +163,11 @@ class ConversationArchive:
                         "reason": (n.metadata or {}).get(
                             "_invalidated_reason", "") or "no reason recorded"}
                 continue
-            md = n.metadata or {}
             rows = prov.get(nid, [])
-            reason, by = None, []
-            if n.pinned:
-                reason = "pinned"
-            elif md.get("curated"):
-                reason = "curated"
-            elif any(is_unproven(r["unit_id"]) for r in rows):
-                reason = "unproven"
+            by = []
+            reason = _guard(n, rows)
+            if reason:
+                pass
             elif n.node_type in KEPT_TYPES:
                 reason = "name_or_topic"
             else:

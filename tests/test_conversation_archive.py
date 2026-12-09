@@ -140,6 +140,24 @@ class TestItemKey:
         assert a["context_node_id"] != old["context_node_id"]
         assert node(db, old["context_node_id"]).content == FACT_SHARED
 
+    @pytest.mark.parametrize("extra", [
+        {"origin_runtime": "claude-code", "session_key": "sess-1"},
+        {"source_id": "claude-code:proj:sess-1"},
+    ])
+    def test_key_wins_over_a_declared_or_derived_session(self, client, db, extra):
+        """A keyed API capture is recorded under its item, never under an
+        adapter session it declares or its source_id derives."""
+        body = {"source_id": "sanctum-mobile:t:1", "content": FACT_A,
+                "ingest_key": "turn-1", **extra}
+        a = client.post("/v1/ingest", json=body).json()
+        assert a["unit_id"] == "item:rest:turn-1"
+        s = GraphStore(db_path=db)
+        try:
+            units = {p["unit_id"] for p in s.get_provenance(a["context_node_id"])}
+        finally:
+            s.close()
+        assert units == {"item:rest:turn-1"}
+
     def test_same_key_same_bytes_is_a_no_op(self, client):
         a = ingest(client, FACT_A, key="turn-1")
         b = ingest(client, FACT_A, key="turn-1")
@@ -237,6 +255,35 @@ class TestArchive:
         kept = {x["node_id"]: x for x in r["kept"]}
         assert kept[decision.node_id]["reason"] == "unproven"
         assert node(db, decision.node_id).invalidated_at is None
+
+    def test_guards_apply_to_the_units_other_stored_records(self, client, db):
+        """An import stores each message verbatim beside the conversation.
+        A pinned, curated or unproven message is kept like any other node;
+        an unguarded one goes with the conversation."""
+        a = ingest(client, FACT_A, key="turn-1")
+        owner = ("item:rest:turn-1", 1, 1)
+        s = GraphStore(db_path=db)
+        try:
+            def msg(label, **kw):
+                return s.add_node(Node(
+                    node_type=NodeType.FACT, label=label, content=label,
+                    metadata={"verbatim": True, **kw.pop("metadata", {})},
+                    **kw), owner=owner)
+            pinned = msg("pinned message", pinned=True)
+            curated = msg("curated message", metadata={"curated": True})
+            unproven = msg("old message")
+            s.record_provenance(unproven.node_id, "unproven:", False, False)
+            plain = msg("plain message")
+        finally:
+            s.close()
+        r = client.post(f"/v1/nodes/{a['context_node_id']}/archive").json()
+        kept = {x["node_id"]: x["reason"] for x in r["kept"]}
+        assert kept[pinned.node_id] == "pinned"
+        assert kept[curated.node_id] == "curated"
+        assert kept[unproven.node_id] == "unproven"
+        live = live_ids(db)
+        assert {pinned.node_id, curated.node_id, unproven.node_id} <= live
+        assert plain.node_id not in live
 
     def test_pinned_curated_and_hand_added_are_kept(self, client, db):
         a = ingest(client, FACT_A, key="turn-1")
