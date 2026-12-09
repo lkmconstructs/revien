@@ -14,6 +14,8 @@ Unit id shapes (the prefix says which kind):
     file:<real path, case-folded>     watched file                  (file)
     skill:<real path>                 SKILL.md                      (file)
     item:<stable key>                 an import / conversation      (no file)
+    item:rest:<key>                   an item an API caller named   (no file)
+                                      on POST /v1/ingest
     capture:<uuid>                    one capture through a shared
                                       channel (mcp, hermes, ollama,
                                       langchain, api feeds, the CLI):
@@ -29,6 +31,10 @@ from typing import List, Optional
 
 UNPROVEN_PREFIX = "unproven:"
 CAPTURE_PREFIX = "capture:"
+#: An item key an API caller named on ``POST /v1/ingest`` is stored under
+#: this prefix, so it can never be taken for (and refresh) the context node
+#: of an adapter session, an import or a skill: those keys never start so.
+REST_ITEM_PREFIX = "rest:"
 
 # Unit kinds whose identity is a file on disk. A file-backed unit is
 # suppressed until the file changes; every other stable unit has no file
@@ -61,6 +67,8 @@ def describe(unit_id: str) -> str:
     if unit_id.startswith("session:"):
         _, runtime, key = (unit_id.split(":", 2) + ["", ""])[:3]
         return f"{runtime} session {key}"
+    if unit_id.startswith("item:" + REST_ITEM_PREFIX):
+        return f"API item {unit_id[5 + len(REST_ITEM_PREFIX):]}"
     if unit_id.startswith("item:"):
         return f"import {unit_id[5:]}"
     if unit_id.startswith("vault:"):

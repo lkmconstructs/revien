@@ -17,6 +17,7 @@ from revien.graph.store import GraphStore
 from revien.graph.normalize import normalize_label, normalize_text
 from revien.graph.operations import GraphOperations
 from revien.graph.origin import derive_origin, validate_origin
+from revien.graph.units import REST_ITEM_PREFIX
 from revien.dates import TIMESTAMP_SOURCES
 from revien.forget import gate as _gate
 
@@ -476,7 +477,10 @@ class IngestionPipeline:
             ).hexdigest()
             existing_ctx = self.store.find_context_node_by_ingest_key(ingest_key)
             adopted = False
-            if existing_ctx is None:
+            # An item an API caller named (REST_ITEM_PREFIX) never adopts an
+            # unkeyed node: its source_id is whatever the caller sent, and
+            # could name an adapter's session.
+            if existing_ctx is None and not ingest_key.startswith(REST_ITEM_PREFIX):
                 # Adoption fallback (pre-R3 upgrade path): historical syncs
                 # appended UNKEYED whole-session context nodes under the same
                 # stable source_id. Adopt the newest one instead of appending

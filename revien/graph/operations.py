@@ -189,7 +189,8 @@ class GraphOperations:
         )
 
     def invalidate_node(
-        self, node_id: str, reason: str = "", construct_id: str = ""
+        self, node_id: str, reason: str = "", construct_id: str = "",
+        archived_with: Optional[str] = None, audit_op: str = "invalidate",
     ) -> Optional[Node]:
         """Soft-invalidate a node: mark it stale without deleting anything.
 
@@ -199,6 +200,12 @@ class GraphOperations:
         recall but remain fully inspectable and recoverable. This is NOT deletion
         and NOT right-to-forget (that is leg 6b). Idempotent: re-invalidating an
         already-invalid node leaves the original timestamp untouched.
+
+        ``archived_with``: the context node of a conversation archive that
+        takes this node with it (revien/graph/archive.py). It is stored as
+        ``_archived_with`` so the undo revives exactly what that archive
+        took. A ``_revived_with`` mark from an earlier undo is dropped: it
+        describes a revival this archive ends.
         """
         node = self.store.get_node(node_id)
         if node is None:
@@ -208,21 +215,26 @@ class GraphOperations:
             return node
 
         now = datetime.now(timezone.utc)
+        md = {k: v for k, v in node.metadata.items()
+              if k not in ("_revived_with", "_archived_with")}
+        md.update({
+            "_invalidated_by": construct_id,
+            "_invalidated_reason": reason,
+            "_invalidated_at": now.isoformat(),
+        })
+        if archived_with:
+            md["_archived_with"] = archived_with
         return self.store.update_node(
             node_id,
             invalidated_at=now,
-            metadata={
-                **node.metadata,
-                "_invalidated_by": construct_id,
-                "_invalidated_reason": reason,
-                "_invalidated_at": now.isoformat(),
-            },
-            _audit_op="invalidate",
+            metadata=md,
+            _audit_op=audit_op,
             _audit_actor=construct_id,
         )
 
     def revive_node(
-        self, node_id: str, reason: str = "", construct_id: str = ""
+        self, node_id: str, reason: str = "", construct_id: str = "",
+        revived_with: Optional[str] = None,
     ) -> Optional[Node]:
         """Undo a soft-invalidation: the node is live again, same id, edges
         and history.
@@ -239,6 +251,10 @@ class GraphOperations:
         This does not decide WHETHER a node should come back; callers own
         that (dedup revives only housekeeping retirements, see
         ``revien.ingestion.dedup.is_revivable``).
+
+        ``revived_with``: the node whose undo brought this one back (an
+        archive undo, revien/graph/archive.py), stored as ``_revived_with``.
+        The ``_archived_with`` mark of the archive being undone is dropped.
         """
         node = self.store.get_node(node_id)
         if node is None:
@@ -249,7 +265,8 @@ class GraphOperations:
         now = datetime.now(timezone.utc)
         md = {k: v for k, v in node.metadata.items()
               if k not in ("_invalidated_by", "_invalidated_reason",
-                           "_invalidated_at")}
+                           "_invalidated_at", "_archived_with",
+                           "_revived_with")}
         md.update({
             "_revived_at": now.isoformat(),
             "_revived_by": construct_id,
@@ -257,6 +274,8 @@ class GraphOperations:
             "_revived_from_reason": node.metadata.get("_invalidated_reason", ""),
             "_revived_from_at": node.invalidated_at.isoformat(),
         })
+        if revived_with:
+            md["_revived_with"] = revived_with
         return self.store.update_node(
             node_id,
             invalidated_at=None,

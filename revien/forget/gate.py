@@ -29,7 +29,7 @@ from typing import Dict, Iterable, List, Optional
 
 from revien.forget.keys import fingerprint
 from revien.graph.units import (
-    CAPTURE_PREFIX, identity_keys, is_real_file, item_unit, path_unit_key,
+    CAPTURE_PREFIX, REST_ITEM_PREFIX, identity_keys, is_real_file, item_unit, path_unit_key,
     real_path, session_unit)
 
 
@@ -73,6 +73,11 @@ def unit_for_input(input_data, origin) -> UnitRef:
     path = meta.get("path") if isinstance(meta.get("path"), str) else None
     sid = input_data.source_id or ""
     ikey = (input_data.ingest_key or "").strip() or None
+    if ikey and ikey.startswith(REST_ITEM_PREFIX):
+        # An item an API caller named is that item, whatever runtime or
+        # session it declares or its source_id derives: it must never write
+        # under (or archive) an adapter's session.
+        return UnitRef(item_unit(ikey), None)
     if runtime in ("claude-code", "codex") and session:
         # A sub-agent file carries its parent's sessionId: it is that session.
         sid_override = meta.get("session_id")
