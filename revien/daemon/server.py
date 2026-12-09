@@ -25,6 +25,7 @@ from revien.graph.schema import Edge, EdgeType, Graph, Node, NodeType
 from revien.graph.store import GraphStore
 from revien.graph.operations import GraphOperations
 from revien.graph.clustering import CommunityDetector
+from revien.graph.units import item_unit
 from revien.ingestion.pipeline import IngestionInput, IngestionOutput, IngestionPipeline, TIMESTAMP_SOURCES
 from revien.retrieval.engine import RetrievalEngine, RetrievalResponse
 from revien.semantic.index import SemanticIndex
@@ -57,6 +58,13 @@ class IngestRequest(BaseModel):
     origin_source: Optional[str] = None
     project_key: Optional[str] = None
     session_key: Optional[str] = None
+    # The caller's own stable name for this item (one saved turn, say). A
+    # capture that carries one is a unit: who wrote what is recorded under
+    # it, so POST /v1/nodes/{id}/archive can take what only it vouched for.
+    # Stored as "rest:<key>", a namespace no adapter, import or skill uses.
+    # Sending the same key again refreshes that item (same bytes: no-op).
+    # Omitted: a shared-channel capture, exactly as before.
+    ingest_key: Optional[str] = None
 
 
 class IngestResponse(BaseModel):
@@ -74,6 +82,30 @@ class IngestResponse(BaseModel):
     # forget.key is not the key the earlier forgets were made with: they
     # match nothing, so a secret they kept out can be captured again.
     warnings: List[str] = []
+    # The unit this capture is recorded under, when the caller named its
+    # item (ingest_key): "item:rest:<key>". None for a shared-channel capture.
+    unit_id: Optional[str] = None
+
+
+#: Longest item key POST /v1/ingest accepts.
+INGEST_KEY_MAX = 512
+
+
+def _rest_ingest_key(raw: Optional[str]) -> Optional[str]:
+    """The stored ingest key for an item key an API caller sent, or None.
+    Raises ValueError for a key that is blank, too long or holds control
+    characters."""
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not key:
+        raise ValueError("ingest_key is blank; omit it for a shared-channel capture")
+    if len(key) > INGEST_KEY_MAX:
+        raise ValueError(f"ingest_key is longer than {INGEST_KEY_MAX} characters")
+    if any(ord(c) < 32 or ord(c) == 127 for c in key):
+        raise ValueError("ingest_key holds a control character")
+    from revien.graph.units import REST_ITEM_PREFIX
+    return REST_ITEM_PREFIX + key
 
 
 class ConsolidateRequest(BaseModel):
@@ -560,6 +592,11 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
         except ValidationError as e:
             raise HTTPException(400, str(e))
 
+        try:
+            stored_key = _rest_ingest_key(request.ingest_key)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
         if request.timestamp_source is not None and request.timestamp_source not in TIMESTAMP_SOURCES:
             raise HTTPException(
                 400, f"Unknown timestamp_source {request.timestamp_source!r}; "
@@ -577,6 +614,7 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             origin_source=request.origin_source,
             project_key=request.project_key,
             session_key=request.session_key,
+            ingest_key=stored_key,
         )
         try:
             result = pipeline.ingest(input_data)
@@ -601,6 +639,8 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             suppressed=result.suppressed,
             suppression_note=result.suppression_note,
             warnings=list(result.warnings),
+            unit_id=(None if stored_key is None or result.suppressed
+                     else item_unit(stored_key)),
         )
 
     # ── POST /v1/recall ───────────────────────────────
@@ -1166,6 +1206,40 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
                 updated.invalidated_at.isoformat() if updated.invalidated_at else None
             ),
         }
+
+    # ── POST /v1/nodes/{id}/archive ────────────────────
+    # Archive a conversation (a context node) with every node no other live
+    # unit vouches for, decided from node_provenance alone. Not forget, not
+    # delete: content kept, nothing scrubbed, no forget record, and
+    # POST /v1/nodes/{id}/revive undoes it exactly (revien/graph/archive.py).
+
+    @app.post("/v1/nodes/{node_id}/archive", dependencies=[_mutation_auth])
+    async def archive_conversation_endpoint(node_id: str):
+        """Archive a conversation and what only it vouched for. Answers with
+        the unit, what was archived and what was kept (each with its
+        reason). Idempotent: a repeat changes nothing and answers the same."""
+        from revien.graph.archive import ConversationArchive
+        result = ConversationArchive(store, ops).archive(node_id)
+        if result["status"] == "not_found":
+            raise HTTPException(404, f"Node not found: {node_id}")
+        if result["status"] == "refused":
+            raise HTTPException(409, detail=result)
+        return result
+
+    # ── POST /v1/nodes/{id}/revive ─────────────────────
+    # Undo an archive. A conversation archived by the route above comes back
+    # with exactly what that archive took; any other archived node comes
+    # back on its own. A node archived for another reason stays archived.
+
+    @app.post("/v1/nodes/{node_id}/revive", dependencies=[_mutation_auth])
+    async def revive_node_endpoint(node_id: str):
+        """Make an archived node live again: same id, edges and history,
+        with the archive kept in the audit trail. Idempotent."""
+        from revien.graph.archive import ConversationArchive
+        result = ConversationArchive(store, ops).revive(node_id)
+        if result["status"] == "not_found":
+            raise HTTPException(404, f"Node not found: {node_id}")
+        return result
 
     # ── GET /v1/nodes/{id}/audit ───────────────────────
     # Provenance (leg 6a): full append-only history for one node, chronological.

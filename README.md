@@ -296,10 +296,14 @@ The daemon exposes a REST API on `localhost:7437`:
 | GET | `/v1/nodes/{id}` | Get a node with its edges |
 | PUT | `/v1/nodes/{id}` | Update a node |
 | DELETE | `/v1/nodes/{id}` | Delete a node and its edges |
+| POST | `/v1/nodes/{id}/archive` | Archive a conversation (a `context` node) and every node no other live source vouches for; nothing deleted or forgotten |
+| POST | `/v1/nodes/{id}/revive` | Undo an archive: brings back exactly what it took |
 | POST | `/v1/sync` | Trigger a manual adapter sync |
 | GET | `/v1/health` | Health check |
 
 Interactive docs at `http://localhost:7437/docs` when the daemon is running.
+
+An app that saves conversations one item at a time (a chat turn, say) can name each item with `ingest_key` on `/v1/ingest`. Revien then records which nodes that item vouched for, so `POST /v1/nodes/{context id}/archive` can hide the item and what was learned only from it in one call, and `/revive` can bring it all back.
 
 recall supports TOON output (`format: "toon"` on `/v1/recall`, `--format toon` on the CLI) — measured −25% tokens vs compact JSON, −46% vs 2-space JSON (tiktoken cl100k_base, lossless round-trip verified; `revien_bench/measure_toon.py`).
 
