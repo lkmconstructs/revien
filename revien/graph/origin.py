@@ -47,6 +47,7 @@ _UNKNOWN = Origin(None, None, None, None)
 RUNTIMES = frozenset({
     "claude-code", "codex", "hermes", "ollama", "openai", "langchain",
     "obsidian", "file", "api", "chatgpt", "claude", "readwise",
+    "mem0", "zep", "letta", "graphiti",
 })
 SOURCES = frozenset({"live", "import", "vault", "watch", "api"})
 

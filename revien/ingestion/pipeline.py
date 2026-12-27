@@ -27,6 +27,14 @@ def _as_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def claim_has_ended(item) -> bool:
+    """True when ``item`` (an IngestionInput, or an importer's ImportUnit)
+    says its claim is over: the source retired it, or its end has passed."""
+    return bool(item.no_longer_true) or (
+        item.valid_until is not None
+        and _as_utc(item.valid_until) <= datetime.now(timezone.utc))
+
+
 def _stamp_ts_source(node: Node, timestamp: Optional[datetime], source: Optional[str]) -> None:
     """Record where the node's recorded_at came from (only when it has one)."""
     if timestamp is not None and source:
@@ -182,12 +190,35 @@ class IngestionInput:
     # forget of either covers both. It names no stable source: it only groups
     # what one call wrote. Anything not starting "capture:" is ignored.
     capture_id: Optional[str] = None
+    # Bi-temporal validity the SOURCE states (an import from a tool that
+    # tracks it): when the claim held. Written as the valid_from/valid_until
+    # window of the nodes only this unit vouches for. ``no_longer_true`` says
+    # the source retired the claim without saying when. A claim that has
+    # ended is stored and soft-invalidated: out of default recall, and an
+    # as_of query inside its window brings it back. Needs an ingest_key:
+    # without one there is no unit whose nodes the window could belong to.
+    valid_from: Optional[datetime] = None
+    valid_until: Optional[datetime] = None
+    no_longer_true: bool = False
+    # The content IS one claim (a memory or a fact another tool already
+    # distilled), not a text to find claims in. It is stored whole as one
+    # claim node beside the context node, because default recall returns
+    # claims and not verbatim context, and is not cut into pieces. The node is
+    # this unit's own: never merged with a similar one ("lives in Oslo" and
+    # "lives in Rome" are 3 edits apart, and one sentence can be true in two
+    # periods), and rewritten in place when the unit's wording changes. Needs
+    # an ingest_key, like the validity above.
+    is_claim: bool = False
 
     def __post_init__(self):
         if self.timestamp_source not in TIMESTAMP_SOURCES:
             raise ValueError(
                 f"timestamp_source must be one of {TIMESTAMP_SOURCES}, "
                 f"got {self.timestamp_source!r}")
+        if (self.valid_from or self.valid_until or self.no_longer_true
+                or self.is_claim) and not (self.ingest_key or "").strip():
+            raise ValueError("valid_from, valid_until, no_longer_true and "
+                             "is_claim need an ingest_key")
 
 
 @dataclass
@@ -353,6 +384,7 @@ class IngestionPipeline:
         process, in the log. The standing denylist matches nothing then.
         """
         out = self._ingest(input_data)
+        self._apply_validity(input_data, out)
         try:
             from revien.forget import gate as _g
             problem = _g.key_problem(self.store)
@@ -365,6 +397,104 @@ class IngestionPipeline:
                 _KEY_WARNED.add(text)
                 logging.getLogger("revien").error("forget.key mismatch: %s", text)
         return out
+
+    #: Metadata key of the node that holds a unit's one claim
+    #: (IngestionInput.is_claim); its value is the unit's ingest key.
+    CLAIM_KEY = "claim_of"
+
+    def _claim_node(self, input_data: IngestionInput,
+                    extraction: ExtractionResult) -> Optional[Node]:
+        """For an ``is_claim`` input: put the whole claim into ``extraction``
+        in place of the pieces the extractor cut from it, and return its node.
+        The pieces only lend it their type (a decision stays a decision)."""
+        ctx = extraction.context_node
+        if not input_data.is_claim or ctx is None:
+            return None
+        names = [n for n in extraction.nodes if n is not ctx
+                 and n.node_type in (NodeType.ENTITY, NodeType.TOPIC)]
+        kept = {ctx.node_id, *(n.node_id for n in names)}
+        pieces = [n for n in extraction.nodes if n.node_id not in kept]
+        claim = Node(
+            node_type=pieces[0].node_type if pieces else NodeType.FACT,
+            label=" ".join(input_data.content.split())[:200],
+            content=input_data.content,
+            source_id=input_data.source_id,
+            source_type=SourceType.EXTRACTED,
+            confidence=0.8,
+            metadata={self.CLAIM_KEY: input_data.ingest_key},
+        )
+        extraction.nodes[:] = [ctx, *names, claim]
+        extraction.edges[:] = [
+            e for e in extraction.edges
+            if e.source_node_id in kept and e.target_node_id in kept
+        ] + [
+            Edge(edge_type=EdgeType.RELATED_TO, source_node_id=claim.node_id,
+                 target_node_id=n.node_id, weight=0.5 if n is ctx else 0.7)
+            for n in [ctx, *names] if n.node_type != NodeType.TOPIC]
+        return claim
+
+    def _claim_of(self, owner: str) -> Optional[Node]:
+        """The node that holds this unit's one claim, when it has one."""
+        ids = [m["node_id"] for m in self.store.nodes_of_unit(owner)]
+        return next((n for n in self.store.get_nodes_bulk(ids).values()
+                     if self.CLAIM_KEY in (n.metadata or {})), None)
+
+    def _store_claim(self, claim: Node, owner: str) -> tuple:
+        """(node, is_new). A unit has one claim node: a changed wording
+        rewrites it, so the old wording is not left standing as a fact."""
+        node = self._claim_of(owner)
+        if node is None:
+            return self.store.add_node(claim, owner=(owner, 1, 1)), True
+        return self.store.update_node(
+            node.node_id, _audit_op="ingest_refresh", _audit_actor=owner,
+            label=claim.label, content=claim.content,
+            recorded_at=claim.recorded_at or node.recorded_at,
+            metadata={**node.metadata, **claim.metadata}), False
+
+    #: ``_invalidated_reason`` of a claim its source says is over.
+    ENDED_REASON = "ended_in_source"
+
+    def _apply_validity(self, input_data: IngestionInput,
+                        out: IngestionOutput) -> None:
+        """Write the validity the source states onto what this unit wrote.
+
+        Runs after every ingest of a unit that states one, the no-op of an
+        unchanged re-import included: a fact whose words are the same but
+        that has ended since the last import is retired by this one.
+
+        Only claims are touched (names and topics are shared vocabulary), and
+        only those no other unit vouches for: somebody else still says it. A
+        pinned node, and one a person revived, stay as they are. An already
+        recorded bound is never moved (GraphStore.set_node_validity). A
+        window that ends before it starts is not a window: neither bound is
+        written."""
+        if not out.context_node_id or out.suppressed or not (
+                input_data.valid_from or input_data.valid_until
+                or input_data.no_longer_true):
+            return
+        start, end = input_data.valid_from, input_data.valid_until
+        ended = claim_has_ended(input_data)
+        with self.store._capture_lock, self.store.transaction(immediate=True):
+            origin, _ = _resolve_origin(input_data)
+            owner = self._unit_ref(input_data, origin).owner
+            ids = {m["node_id"] for m in self.store.nodes_of_unit(owner)}
+            ids.add(out.context_node_id)
+            provenance = self.store.get_provenance_bulk(ids)
+            for node_id, node in self.store.get_nodes_bulk(sorted(ids)).items():
+                if (node is None or node.pinned
+                        or node.node_type in (NodeType.ENTITY, NodeType.TOPIC)
+                        or any(p["unit_id"] != owner for p in provenance[node_id])):
+                    continue
+                vf = node.valid_from or start
+                vu = node.valid_until or end
+                if vf is None or vu is None or _as_utc(vf) <= _as_utc(vu):
+                    self.store.set_node_validity(
+                        node_id, valid_from=start, valid_until=end,
+                        actor=self.ENDED_REASON if ended else "source_validity")
+                if ended and "_revived_at" not in (node.metadata or {}):
+                    self.ops.invalidate_node(
+                        node_id, reason=self.ENDED_REASON,
+                        construct_id=input_data.ingest_key or input_data.source_id)
 
     def _ingest(self, input_data: IngestionInput) -> IngestionOutput:
         # A source id, a session or a project key can carry a secret (a URL
@@ -540,6 +670,7 @@ class IngestionPipeline:
             content=input_data.content,
             source_id=input_data.source_id,
         )
+        claim = self._claim_node(input_data, extraction)
 
         # 1b. Stamp the input's envelope onto every node it produced (Legs 1-2).
         # source_modality + vision_processed are provenance — they ride onto all
@@ -630,10 +761,13 @@ class IngestionPipeline:
                 # allow_semantic tracks defer_embed: semantic dedup embeds the
                 # candidate inline, and the capture path's whole contract is
                 # "no model inference before the 200".
-                actual_node, is_new = self.dedup.deduplicate_node(
-                    candidate_node, allow_semantic=not input_data.defer_embed,
-                    unit_id=unit.owner,
-                )
+                if candidate_node is claim:
+                    actual_node, is_new = self._store_claim(claim, unit.owner)
+                else:
+                    actual_node, is_new = self.dedup.deduplicate_node(
+                        candidate_node, allow_semantic=not input_data.defer_embed,
+                        unit_id=unit.owner,
+                    )
                 id_map[old_id] = actual_node.node_id
                 if is_new:
                     nodes_created += 1
@@ -794,7 +928,9 @@ class IngestionPipeline:
         #    auto-supersede | candidate | preserve. Best-effort: a governance error
         #    must never break ingestion — the new claim is already safely stored.
         governance: List = []
-        if self.csl is not None and context_id:
+        #    A claim its source says is over is history: it never displaces a
+        #    live one.
+        if self.csl is not None and context_id and not claim_has_ended(input_data):
             ctx_node = self.store.get_node(context_id)
             if ctx_node is not None:
                 try:
@@ -919,6 +1055,10 @@ class IngestionPipeline:
             content=input_data.content,
             source_id=input_data.source_id,
         )
+        # Once a claim, always one: left out here, the old wording would stand.
+        if not input_data.is_claim and self._claim_of(unit.owner) is not None:
+            input_data.is_claim = True
+        claim = self._claim_node(input_data, extraction)
         extraction_ctx_id = (
             extraction.context_node.node_id if extraction.context_node else None
         )
@@ -1028,9 +1168,12 @@ class IngestionPipeline:
                 # half-done refresh. Lexical dedup still runs; paraphrase
                 # merging for refreshed content waits on a consolidation pass
                 # that runs outside any open transaction.
-                actual_node, is_new = self.dedup.deduplicate_node(
-                    candidate_node, allow_semantic=False, unit_id=unit.owner,
-                )
+                if candidate_node is claim:
+                    actual_node, is_new = self._store_claim(claim, unit.owner)
+                else:
+                    actual_node, is_new = self.dedup.deduplicate_node(
+                        candidate_node, allow_semantic=False, unit_id=unit.owner,
+                    )
                 id_map[old_id] = actual_node.node_id
                 if is_new:
                     nodes_created += 1
@@ -1139,7 +1282,7 @@ class IngestionPipeline:
 
         # Governance parity with ingest(): best-effort, never breaks ingest.
         governance: List = []
-        if self.csl is not None:
+        if self.csl is not None and not claim_has_ended(input_data):
             refreshed = self.store.get_node(ctx_id)
             if refreshed is not None:
                 try:

@@ -26,7 +26,8 @@ from revien.graph.store import GraphStore
 from tests import forget_seed as fs
 
 STABLE = ["claude_code", "codex", "file_watcher", "obsidian", "chatgpt",
-          "claude_import", "readwise", "openai_adapter"]
+          "claude_import", "readwise", "mem0", "zep", "graphiti", "letta",
+          "openai_adapter"]
 SHARED = ["pipeline", "mcp"]
 
 

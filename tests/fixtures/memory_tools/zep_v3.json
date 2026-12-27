@@ -1,0 +1,185 @@
+{
+ "episodes": [
+  {
+   "content": "I just moved from Oslo to Bergen.",
+   "created_at": "2026-03-01T00:00:00.123456789Z",
+   "document_id": null,
+   "metadata": null,
+   "processed": true,
+   "relevance": null,
+   "role": "Mara",
+   "role_type": "user",
+   "score": null,
+   "selection_rank": null,
+   "source": "message",
+   "source_description": null,
+   "task_id": null,
+   "thread_id": "thread-a",
+   "uuid_": "11111111-1111-4111-8111-000000000010"
+  },
+  {
+   "content": "Noted, Mara. How is Bergen?",
+   "created_at": "2026-03-01T00:00:00.123456789Z",
+   "document_id": null,
+   "metadata": null,
+   "processed": true,
+   "relevance": null,
+   "role": "Helper",
+   "role_type": "assistant",
+   "score": null,
+   "selection_rank": null,
+   "source": "message",
+   "source_description": null,
+   "task_id": null,
+   "thread_id": "thread-a",
+   "uuid_": "11111111-1111-4111-8111-000000000011"
+  },
+  {
+   "content": "{\"weather\": \"rain\"}",
+   "created_at": "2026-03-01T00:00:00.123456789Z",
+   "document_id": null,
+   "metadata": null,
+   "processed": true,
+   "relevance": null,
+   "role": "weather",
+   "role_type": "tool",
+   "score": null,
+   "selection_rank": null,
+   "source": "message",
+   "source_description": null,
+   "task_id": null,
+   "thread_id": "thread-a",
+   "uuid_": "11111111-1111-4111-8111-000000000012"
+  }
+ ],
+ "nodes": [
+  {
+   "attributes": null,
+   "created_at": "2026-03-01T00:00:01Z",
+   "degree": null,
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "episodes_truncated": null,
+   "labels": [
+    "Entity"
+   ],
+   "name": "Mara",
+   "relevance": null,
+   "score": null,
+   "selection_rank": null,
+   "summary": "Mara lives in Bergen.",
+   "uuid_": "11111111-1111-4111-8111-000000000013"
+  },
+  {
+   "attributes": null,
+   "created_at": "2026-03-01T00:00:01Z",
+   "degree": null,
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "episodes_truncated": null,
+   "labels": [
+    "Entity"
+   ],
+   "name": "Oslo",
+   "relevance": null,
+   "score": null,
+   "selection_rank": null,
+   "summary": "",
+   "uuid_": "11111111-1111-4111-8111-000000000014"
+  },
+  {
+   "attributes": null,
+   "created_at": "2026-03-01T00:00:01Z",
+   "degree": null,
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "episodes_truncated": null,
+   "labels": [
+    "Entity"
+   ],
+   "name": "Bergen",
+   "relevance": null,
+   "score": null,
+   "selection_rank": null,
+   "summary": "",
+   "uuid_": "11111111-1111-4111-8111-000000000015"
+  }
+ ],
+ "edges": [
+  {
+   "attributes": null,
+   "created_at": "2026-03-01T00:00:02Z",
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "expired_at": "2026-03-01T00:00:02Z",
+   "fact": "Mara lives in Oslo.",
+   "hyperedge_uuid": null,
+   "invalid_at": "2025-02-01T00:00:00Z",
+   "name": "LIVES_IN",
+   "relevance": null,
+   "scope": null,
+   "score": null,
+   "selection_rank": null,
+   "source_node_labels": null,
+   "source_node_name": null,
+   "source_node_uuid": "11111111-1111-4111-8111-000000000013",
+   "target_node_labels": null,
+   "target_node_name": null,
+   "target_node_uuid": "11111111-1111-4111-8111-000000000014",
+   "uuid_": "11111111-1111-4111-8111-000000000016",
+   "valid_at": "2020-05-01T00:00:00Z"
+  },
+  {
+   "attributes": null,
+   "created_at": "2026-03-01T00:00:02Z",
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "expired_at": null,
+   "fact": "Mara lives in Bergen.",
+   "hyperedge_uuid": null,
+   "invalid_at": null,
+   "name": "LIVES_IN",
+   "relevance": null,
+   "scope": null,
+   "score": null,
+   "selection_rank": null,
+   "source_node_labels": null,
+   "source_node_name": null,
+   "source_node_uuid": "11111111-1111-4111-8111-000000000013",
+   "target_node_labels": null,
+   "target_node_name": null,
+   "target_node_uuid": "11111111-1111-4111-8111-000000000015",
+   "uuid_": "11111111-1111-4111-8111-000000000017",
+   "valid_at": "2025-02-01T00:00:00Z"
+  },
+  {
+   "attributes": null,
+   "created_at": "2026-03-01T00:00:02Z",
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "expired_at": "2026-03-02T00:00:00Z",
+   "fact": "Mara plans to rent a flat in Bergen.",
+   "hyperedge_uuid": null,
+   "invalid_at": null,
+   "name": "PLANS",
+   "relevance": null,
+   "scope": null,
+   "score": null,
+   "selection_rank": null,
+   "source_node_labels": null,
+   "source_node_name": null,
+   "source_node_uuid": "11111111-1111-4111-8111-000000000013",
+   "target_node_labels": null,
+   "target_node_name": null,
+   "target_node_uuid": "11111111-1111-4111-8111-000000000015",
+   "uuid_": "11111111-1111-4111-8111-000000000018",
+   "valid_at": null
+  }
+ ]
+}

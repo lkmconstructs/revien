@@ -2,22 +2,25 @@
 Revien Importers — shared plumbing: export unwrapping, the ImportUnit
 envelope, and the loop that hands units to the ingestion pipeline.
 
-Every per-source importer (chatgpt.py, claude.py, readwise.py) parses its
-export into a stream of ImportUnit objects and lets run_import() do the
+Every per-source importer (chatgpt.py, claude.py, readwise.py, mem0.py,
+zep.py, letta.py, graphiti.py) parses its export into a stream of ImportUnit objects and lets run_import() do the
 actual ingesting — one IngestionInput per unit, one pipeline.ingest() call
 each. That keeps the deny-list check, context fence, and idempotent
 ingest_key refresh (revien/ingestion/pipeline.py) in the single place that
 already owns them; an importer never writes to the store directly.
 """
 
+import json
+import re
 import sys
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from revien.ingestion.pipeline import IngestionInput, IngestionPipeline, _ingest_deny_set
+from revien.ingestion.pipeline import (
+    IngestionInput, IngestionPipeline, _ingest_deny_set, claim_has_ended)
 
 # Case-insensitive match for the member we're looking for inside a zip,
 # at any depth (ChatGPT/Claude exports sometimes nest it one folder in).
@@ -65,6 +68,88 @@ def open_export(path: str) -> bytes:
     return p.read_bytes()
 
 
+def load_json(path: str) -> Any:
+    """Parse a plain JSON file (a Mem0, Zep, Letta or Graphiti export).
+
+    These tools never hand out a zip, so one is refused by name instead of
+    being searched for a conversations.json it cannot hold. Raises
+    FileNotFoundError, or ValueError when the file is not JSON."""
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Export not found: {path}")
+    if zipfile.is_zipfile(p):
+        raise ValueError(f"{path}: expected a JSON file, got a zip. Unzip it first.")
+    try:
+        return json.loads(p.read_bytes().decode("utf-8-sig"))
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+        raise ValueError(f"{path}: not a JSON file ({exc})") from exc
+
+
+def warn(message: str) -> None:
+    """One line on stderr about something an import left out or could not see
+    (the same channel open_export uses)."""
+    sys.stderr.write(f"WARNING: {message}\n")
+
+
+def select_owner(
+    records: List[Any],
+    owner_of: Callable[[Dict], Optional[str]],
+    wanted: Iterable[str],
+    path: str,
+    noun: str,
+    flag: str,
+) -> List[Any]:
+    """Keep one person's records. Revien holds ONE person's memory, and the
+    tools these exports come from hold many: importing two people's memories
+    into one graph would make each speak for the other.
+
+    With no ``wanted``: a file of one owner (or of none) passes whole, and a
+    file of several is refused with a ValueError naming them. With
+    ``wanted``: only those owners' records pass, and a name that is not in
+    the file is a ValueError. A record with no owner never counts as a
+    second one; it is left out, and counted in a warning, only when
+    ``wanted`` is given. Records that are not objects pass through, for the
+    importer to report."""
+    wanted = [str(w) for w in wanted]
+    owners = {id(r): owner_of(r) for r in records if isinstance(r, dict)}
+    present = sorted({o for o in owners.values() if o is not None})
+
+    def listed(names: List[str]) -> str:
+        return (", ".join(ascii(n) for n in names[:10])
+                + (f" and {len(names) - 10} more" if len(names) > 10 else ""))
+
+    if not wanted:
+        if len(present) > 1:
+            raise ValueError(
+                f"{path}: this file holds {len(present)} {noun}s ({listed(present)}). "
+                "Revien keeps one person's memory, so nothing was imported. "
+                f"Name yours with {flag} (repeat it for more than one).")
+        return records
+    missing = [w for w in wanted if w not in present]
+    if missing:
+        raise ValueError(
+            f"{path}: no {noun} {listed(missing)} in this file "
+            f"(it holds: {listed(present) or 'none'}).")
+    kept = [r for r in records
+            if not isinstance(r, dict) or owners[id(r)] in wanted]
+    unowned = sum(1 for o in owners.values() if o is None)
+    if unowned:
+        warn(f"{path}: {unowned} record(s) name no {noun} and were left out.")
+    return kept
+
+
+def error_unit(marker: str, runtime: str, content_type: str,
+               problem: object) -> "ImportUnit":
+    """The error-marker unit for one item that failed to parse (see
+    ImportUnit.error): the batch goes on, run_import logs it."""
+    text = (f"{type(problem).__name__}: {problem}"
+            if isinstance(problem, Exception) else str(problem))
+    return ImportUnit(
+        source_id=marker, ingest_key=marker, content="",
+        content_type=content_type, timestamp=None, origin_runtime=runtime,
+        error=text)
+
+
 def slugify(text: str) -> str:
     """S2: delegates to the shared leaf-module `slug` in revien.graph.text
     (one implementation, not two copies) — 'untitled' fallback for
@@ -81,6 +166,11 @@ def slugify(text: str) -> str:
     return _slug(text, empty="untitled")
 
 
+# Seconds with a fraction of any length. Python 3.10's fromisoformat takes
+# exactly 3 or 6 digits; a Go service or Neo4j writes anywhere from 1 to 9.
+_FRACTION_RE = re.compile(r"(:\d{2})\.(\d+)")
+
+
 def parse_iso_timestamp(value) -> Optional[datetime]:
     """ISO 8601, optionally with a trailing 'Z' (swapped for '+00:00' since
     datetime.fromisoformat only accepts a bare 'Z' from Python 3.11, and this
@@ -95,6 +185,8 @@ def parse_iso_timestamp(value) -> Optional[datetime]:
         return None
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
+    text = _FRACTION_RE.sub(
+        lambda m: f"{m.group(1)}.{m.group(2)[:6].ljust(6, '0')}", text, count=1)
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
@@ -129,8 +221,8 @@ def render_turns(messages: List[Tuple[str, str]]) -> str:
 
 @dataclass
 class ImportUnit:
-    """One importable thing — a whole ChatGPT/Claude conversation, or one
-    Readwise highlight — parsed and ready to become an IngestionInput.
+    """One importable thing — a whole ChatGPT/Claude conversation, one
+    Readwise highlight, one memory or fact from another memory tool — parsed and ready to become an IngestionInput.
     Mirrors IngestionInput's own field names so run_import() can pass
     almost everything straight through.
 
@@ -140,7 +232,15 @@ class ImportUnit:
     ahead to the next conversation — so a per-item parse failure is instead
     turned into an error-marker unit (content/timestamp left at their
     defaults) that run_import logs and skips, rather than killing the whole
-    batch. A normal unit always has error=None."""
+    batch. A normal unit always has error=None.
+
+    `timestamp_source`: "content" when the timestamp is when the words were
+    said, "import" when it is only when the source tool wrote its record.
+
+    `is_claim`: the content is one memory or fact the source already
+    distilled, so it is stored whole as one claim. `valid_from` /
+    `valid_until` / `no_longer_true`: what the source says about when it
+    held. See IngestionInput for all four."""
     source_id: str
     ingest_key: str
     content: str
@@ -152,19 +252,27 @@ class ImportUnit:
     links: List[str] = field(default_factory=list)
     metadata: Dict = field(default_factory=dict)
     error: Optional[str] = None
+    timestamp_source: str = "content"
+    is_claim: bool = False
+    valid_from: Optional[datetime] = None
+    valid_until: Optional[datetime] = None
+    no_longer_true: bool = False
 
 
 @dataclass
 class ImportReport:
     """Summary counts for one run_import() call. `errors` keeps only the
     first 20 (source_id, message) pairs — enough to diagnose a bad export
-    without an unbounded list for a bulk import gone wrong."""
+    without an unbounded list for a bulk import gone wrong. `units_ended`
+    counts the units (within ingested or unchanged) whose claim the source
+    says is over: stored as history, out of default recall."""
     units_seen: int = 0
     units_ingested: int = 0
     units_unchanged: int = 0
     units_denied: int = 0
     units_suppressed: int = 0
     units_skipped_empty: int = 0
+    units_ended: int = 0
     nodes_created: int = 0
     edges_created: int = 0
     errors: List[Tuple[str, str]] = field(default_factory=list)
@@ -223,6 +331,7 @@ def run_import(
             report.units_denied += 1
         elif dry_run:
             report.units_ingested += 1
+            report.units_ended += claim_has_ended(unit)
         else:
             try:
                 output = pipeline.ingest(IngestionInput(
@@ -230,7 +339,7 @@ def run_import(
                     content=unit.content,
                     content_type=unit.content_type,
                     timestamp=unit.timestamp,
-                    timestamp_source="content",
+                    timestamp_source=unit.timestamp_source,
                     metadata=unit.metadata,
                     links=unit.links,
                     ingest_key=unit.ingest_key,
@@ -238,6 +347,10 @@ def run_import(
                     origin_source=unit.origin_source,
                     session_key=unit.session_key,
                     override_suppression=override_suppression,
+                    is_claim=unit.is_claim,
+                    valid_from=unit.valid_from,
+                    valid_until=unit.valid_until,
+                    no_longer_true=unit.no_longer_true,
                 ))
             except Exception as exc:  # noqa: BLE001 - one bad unit must not sink the batch
                 if len(report.errors) < _MAX_IMPORT_ERRORS:
@@ -276,6 +389,7 @@ def run_import(
                     report.units_ingested += 1
                     report.nodes_created += output.nodes_created
                     report.edges_created += output.edges_created
+                report.units_ended += claim_has_ended(unit)
 
         if progress is not None:
             progress(unit)

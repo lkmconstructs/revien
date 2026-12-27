@@ -1,0 +1,378 @@
+{
+ "agents": [
+  {
+   "name": "harbor-helper",
+   "agent_type": "memgpt_v2_agent",
+   "block_ids": [
+    "block-0",
+    "block-1",
+    "block-2"
+   ],
+   "in_context_message_ids": [
+    "message-0",
+    "message-1",
+    "message-2",
+    "message-3",
+    "message-4",
+    "message-5",
+    "message-6",
+    "message-7",
+    "message-8",
+    "message-9",
+    "message-10",
+    "message-11"
+   ],
+   "messages": [
+    {
+     "type": "message",
+     "role": "system",
+     "content": [
+      {
+       "type": "text",
+       "text": "You are a helpful assistant. <memory_blocks>...</memory_blocks>",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-0",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": null,
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-10T07:14:29.912336+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Bootup sequence complete. Persona activated. Testing messaging functionality.",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-1",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "send_message",
+        "arguments": "{\"message\": \"More human than human is our motto.\"}"
+       }
+      }
+     ],
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-10T07:14:29.912379+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "tool",
+     "content": [
+      {
+       "type": "text",
+       "text": "{\n  \"status\": \"OK\",\n  \"message\": null,\n  \"time\": \"2025-10-10 07:14:29 AM UTC+0000\"\n}",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-2",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": null,
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-10T07:14:29.912403+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "{\n  \"type\": \"login\",\n  \"last_login\": \"Never (first login)\",\n  \"time\": \"2025-10-10 07:14:29 AM UTC+0000\"\n}",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-3",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": null,
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-10T07:14:29.912415+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "{\n  \"type\": \"system_alert\",\n  \"message\": \"Note: prior messages have been hidden from view due to conversation memory constraints.\\nThe following is a summary of the previous messages:\\n Mara described her move to Bergen.\",\n  \"time\": \"2025-10-10 07:14:29 AM UTC+0000\"\n}",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-4",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": null,
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-10T07:20:00.000001+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "I sold my old bicycle today.",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-5",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": null,
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-11T08:00:00.000001+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Private: update her memory first.",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-6",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": [
+      {
+       "id": "call_2",
+       "type": "function",
+       "function": {
+        "name": "core_memory_append",
+        "arguments": "{}"
+       }
+      }
+     ],
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-11T08:00:02.000001+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "tool",
+     "content": [
+      {
+       "type": "text",
+       "text": "{\n  \"status\": \"OK\",\n  \"message\": null,\n  \"time\": \"2025-10-10 07:14:29 AM UTC+0000\"\n}",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-7",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": null,
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-11T08:00:02.500001+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "{\n  \"type\": \"heartbeat\",\n  \"reason\": \"automated\",\n  \"time\": \"2025-10-10 07:14:29 AM UTC+0000\"\n}",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-8",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": null,
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-11T08:00:02.600001+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Private: now congratulate her.",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-9",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "send_message",
+        "arguments": "{\"message\": \"Congratulations on the sale!\"}"
+       }
+      }
+     ],
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-11T08:00:04.000001+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Which bus goes to the fish market?",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-10",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": null,
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-12T08:00:00.000001+00:00",
+     "approvals": []
+    },
+    {
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Private: line three.",
+       "signature": null
+      }
+     ],
+     "name": null,
+     "otid": null,
+     "sender_id": null,
+     "id": "message-11",
+     "model": "gpt-4.1-mini",
+     "agent_id": "agent-0",
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "send_message",
+        "arguments": "{\"message\": \"Take line three.\"}"
+       }
+      }
+     ],
+     "tool_call_id": null,
+     "tool_returns": [],
+     "created_at": "2025-10-12T08:00:03.000001+00:00",
+     "approvals": []
+    }
+   ],
+   "id": "agent-0",
+   "system": "You are...",
+   "files_agents": [],
+   "group_ids": []
+  }
+ ],
+ "groups": [],
+ "blocks": [
+  {
+   "value": "Name: Mara. She works at the aquarium.",
+   "limit": 20000,
+   "template_name": null,
+   "is_template": false,
+   "label": "human",
+   "read_only": false,
+   "description": "The human block",
+   "metadata": {},
+   "id": "block-0"
+  },
+  {
+   "value": "I am a calm assistant.",
+   "limit": 20000,
+   "template_name": null,
+   "is_template": false,
+   "label": "persona",
+   "read_only": false,
+   "description": "The persona block",
+   "metadata": {},
+   "id": "block-1"
+  },
+  {
+   "value": "",
+   "limit": 20000,
+   "template_name": null,
+   "is_template": false,
+   "label": "notes",
+   "read_only": false,
+   "description": "The notes block",
+   "metadata": {},
+   "id": "block-2"
+  }
+ ],
+ "files": [],
+ "sources": [],
+ "tools": [],
+ "mcp_servers": [],
+ "skills": [],
+ "metadata": {
+  "revision_id": "066857381578"
+ },
+ "created_at": "2025-10-12T09:00:00.457962+00:00"
+}

@@ -498,6 +498,63 @@ def seed_readwise_import(tmp: Path, secret: str) -> Seeded:
                   extra={"export": export}, recapture=again)
 
 
+def _seed_memory_tool(tmp: Path, name: str, data) -> Seeded:
+    import importlib
+    from revien.importers.base import run_import
+    from revien.ingestion.pipeline import IngestionPipeline
+    module = importlib.import_module(f"revien.importers.{name}")
+    db, export = str(tmp / f"{name}.db"), tmp / f"{name}.json"
+    export.write_text(json.dumps(data), encoding="utf-8")
+
+    def again():
+        st = GraphStore(db_path=db)
+        run_import(module.iter_units(str(export)), IngestionPipeline(st))
+        st.close()
+
+    again()
+    return Seeded(name, db, None, context_ids(db),
+                  extra={"export": export}, recapture=again)
+
+
+def _tool_text(secret: str) -> str:
+    return f"The parking permit is blue. We decided to use {secret}."
+
+
+def seed_mem0_import(tmp: Path, secret: str) -> Seeded:
+    out = _seed_memory_tool(tmp, "mem0", {"results": [
+        {"id": "m1", "memory": _tool_text(secret), "user_id": "mara",
+         "created_at": "2026-07-01T10:00:00Z"}]})
+    out.secret = secret
+    return out
+
+
+def seed_zep_import(tmp: Path, secret: str) -> Seeded:
+    out = _seed_memory_tool(tmp, "zep", {"edges": [
+        {"uuid": "f1", "name": "USES", "fact": _tool_text(secret),
+         "source_node_uuid": "n1", "target_node_uuid": "n2",
+         "valid_at": "2026-07-01T10:00:00Z", "created_at": "2026-07-01T10:00:00Z"}]})
+    out.secret = secret
+    return out
+
+
+def seed_graphiti_import(tmp: Path, secret: str) -> Seeded:
+    out = _seed_memory_tool(tmp, "graphiti", {"episodes": [
+        {"uuid": "e1", "name": "note", "group_id": "mara", "source": "text",
+         "content": _tool_text(secret), "valid_at": "2026-07-01T10:00:00Z",
+         "created_at": "2026-07-01T10:00:00Z"}]})
+    out.secret = secret
+    return out
+
+
+def seed_letta_import(tmp: Path, secret: str) -> Seeded:
+    out = _seed_memory_tool(tmp, "letta", {
+        "agents": [{"name": "helper", "agent_type": "letta_v1_agent", "messages": [
+            {"id": "message-0", "role": "user", "content": _tool_text(secret),
+             "created_at": "2026-07-01T10:00:00Z"}]}], "blocks": []})
+    out.secret = secret
+    return out
+
+
 def seed_openai_adapter(tmp: Path, secret: str) -> Seeded:
     from revien.adapters.openai_adapter import OpenAIAdapter
     db = str(tmp / "openai.db")
@@ -593,7 +650,10 @@ SEEDERS: Dict[str, Callable] = {
     "claude_code": seed_claude_code, "codex": seed_codex,
     "file_watcher": seed_file_watcher, "obsidian": seed_obsidian,
     "chatgpt": seed_chatgpt_import, "claude_import": seed_claude_import,
-    "readwise": seed_readwise_import, "openai_adapter": seed_openai_adapter,
+    "readwise": seed_readwise_import,
+    "mem0": seed_mem0_import, "zep": seed_zep_import,
+    "graphiti": seed_graphiti_import, "letta": seed_letta_import,
+    "openai_adapter": seed_openai_adapter,
     "import_graph": seed_import_graph, "skill": seed_skill,
     "vault_reconcile": seed_vault_reconcile,
 }

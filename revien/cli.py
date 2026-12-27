@@ -1257,22 +1257,26 @@ def import_(file: str, db: Optional[str], merge: bool, replace: bool):
 
 def _run_export_import(runtime: str, file: str, db: Optional[str],
                         dry_run: bool, limit: Optional[int],
-                        override: bool = False) -> None:
-    """Shared body for import-chatgpt / import-claude / import-readwise:
+                        override: bool = False, **options) -> None:
+    """Shared body for every import-<tool> command (``options`` go to that
+    importer's iter_units):
     resolve the store/pipeline the same way `ingest` does (cli.py's own
     ingest command, above), stream units from the right importer module,
     run them through run_import() under a progress bar, then print the
-    same summary shape for all three so scripting against any of them
+    same summary shape for all of them so scripting against any of them
     looks identical."""
     from revien.graph.store import GraphStore
-    from revien.importers import chatgpt, claude, readwise
+    from revien.importers import (
+        chatgpt, claude, graphiti, letta, mem0, readwise, zep)
     from revien.importers.base import run_import
     from revien.ingestion.pipeline import IngestionPipeline
 
-    module = {"chatgpt": chatgpt, "claude": claude, "readwise": readwise}[runtime]
+    module = {"chatgpt": chatgpt, "claude": claude, "readwise": readwise,
+              "mem0": mem0, "zep": zep, "letta": letta,
+              "graphiti": graphiti}[runtime]
 
     try:
-        units = list(module.iter_units(file))
+        units = list(module.iter_units(file, **options))
     except (FileNotFoundError, ValueError) as e:
         click.echo(str(e))
         sys.exit(1)
@@ -1312,6 +1316,9 @@ def _run_export_import(runtime: str, file: str, db: Optional[str],
         click.echo(f"{report.units_suppressed} unit(s) were not imported: a "
                    "forget suppressed them. Re-run with --override-suppressed "
                    "to import them anyway, or use 'revien restore'.")
+    if report.units_ended:
+        click.echo(f"{report.units_ended} of them ended in the source: kept as "
+                   "history, out of everyday recall.")
     if not dry_run:
         click.echo(
             f"nodes_created={report.nodes_created} "
@@ -1384,6 +1391,84 @@ def import_readwise(file: str, db: Optional[str], dry_run: bool, limit: Optional
     pipeline: one unit per highlight, linked to its book by an entity
     edge. Idempotent — re-running an unchanged export is a no-op."""
     _run_export_import("readwise", file, db, dry_run, limit, override_suppressed)
+
+
+def _import_options(item: str):
+    """The options every import-<tool> command of a memory tool takes."""
+    def wrap(f):
+        for option in reversed((
+            click.argument("file", type=click.Path(exists=True, dir_okay=False)),
+            click.option("--db", default=None, help="Database path"),
+            click.option("--dry-run", is_flag=True,
+                         help="Parse and report counts; write nothing"),
+            click.option("--override-suppressed", is_flag=True,
+                         help="Import units a forget suppressed (lifts those "
+                              "suppressions; audited)"),
+            click.option("--limit", default=None, type=int,
+                         help=f"Only process the first N {item}"),
+        )):
+            f = option(f)
+        return f
+    return wrap
+
+
+@main.command(name="import-mem0")
+@_import_options("memories")
+@click.option("--user", "users", multiple=True,
+              help="Mem0 user_id to import, when the file holds several "
+                   "(repeatable)")
+def import_mem0(file: str, db: Optional[str], dry_run: bool, limit: Optional[int],
+                override_suppressed: bool, users: Tuple[str, ...]):
+    """Import Mem0 memories: the JSON its get_all() returns, saved to a file
+    (docs/IMPORTING.md). One unit per memory. A memory that expired or was
+    replaced is kept as history. Idempotent."""
+    _run_export_import("mem0", file, db, dry_run, limit, override_suppressed,
+                       owners=users)
+
+
+@main.command(name="import-zep")
+@_import_options("episodes and facts")
+@click.option("--user", "users", multiple=True,
+              help="Zep user (or graph) uuid to import, when the file holds "
+                   "several (repeatable)")
+def import_zep(file: str, db: Optional[str], dry_run: bool, limit: Optional[int],
+               override_suppressed: bool, users: Tuple[str, ...]):
+    """Import a Zep graph: its episodes, nodes and edges saved to one JSON
+    file (docs/IMPORTING.md has the script; Zep has no export file). One unit
+    per episode and per fact, with the period each fact held for. Idempotent."""
+    _run_export_import("zep", file, db, dry_run, limit, override_suppressed,
+                       owners=users)
+
+
+@main.command(name="import-graphiti")
+@_import_options("episodes and facts")
+@click.option("--group", "groups", multiple=True,
+              help="Graphiti group_id to import, when the file holds several "
+                   "(repeatable)")
+def import_graphiti(file: str, db: Optional[str], dry_run: bool,
+                    limit: Optional[int], override_suppressed: bool,
+                    groups: Tuple[str, ...]):
+    """Import a Graphiti graph: its episodes, nodes and edges saved to one
+    JSON file (docs/IMPORTING.md has the script; Graphiti has no export). One
+    unit per episode and per fact, with the period each fact held for.
+    Idempotent."""
+    _run_export_import("graphiti", file, db, dry_run, limit,
+                       override_suppressed, owners=groups)
+
+
+@main.command(name="import-letta")
+@_import_options("blocks, turns and passages")
+@click.option("--agent", default=None,
+              help="File the agent under this name instead of its own (when "
+                   "two of your agents share one)")
+def import_letta(file: str, db: Optional[str], dry_run: bool, limit: Optional[int],
+                 override_suppressed: bool, agent: Optional[str]):
+    """Import a Letta agent file (.af): its memory blocks and its messages,
+    one unit per block and per turn. An .af holds no archival memory: save
+    Letta's passages list as JSON and import that file too
+    (docs/IMPORTING.md). Idempotent."""
+    _run_export_import("letta", file, db, dry_run, limit, override_suppressed,
+                       agent=agent)
 
 
 @main.command()

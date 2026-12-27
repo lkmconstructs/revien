@@ -1,0 +1,118 @@
+{
+ "episodes": [
+  {
+   "uuid": "11111111-1111-4111-8111-000000000010",
+   "name": "turn 1",
+   "group_id": "mara",
+   "labels": [],
+   "created_at": "2026-03-01T00:00:00Z",
+   "source": "message",
+   "source_description": "chat",
+   "content": "Mara: I just moved from Oslo to Bergen.",
+   "valid_at": "2025-02-03T09:30:00Z",
+   "entity_edges": [],
+   "episode_metadata": null
+  },
+  {
+   "uuid": "11111111-1111-4111-8111-000000000011",
+   "name": "note",
+   "group_id": "mara",
+   "labels": [],
+   "created_at": "2026-03-01T00:00:00Z",
+   "source": "text",
+   "source_description": "chat",
+   "content": "The Bergen flat has a blue door.",
+   "valid_at": "2025-02-04T00:00:00Z",
+   "entity_edges": [],
+   "episode_metadata": null
+  }
+ ],
+ "nodes": [
+  {
+   "uuid": "11111111-1111-4111-8111-000000000013",
+   "name": "Mara",
+   "group_id": "mara",
+   "labels": [
+    "Entity"
+   ],
+   "created_at": "2026-03-01T00:00:00Z",
+   "summary": "Lives in Bergen.",
+   "attributes": {}
+  },
+  {
+   "uuid": "11111111-1111-4111-8111-000000000014",
+   "name": "Oslo",
+   "group_id": "mara",
+   "labels": [
+    "Entity"
+   ],
+   "created_at": "2026-03-01T00:00:00Z",
+   "summary": "",
+   "attributes": {}
+  },
+  {
+   "uuid": "11111111-1111-4111-8111-000000000015",
+   "name": "Bergen",
+   "group_id": "mara",
+   "labels": [
+    "Entity"
+   ],
+   "created_at": "2026-03-01T00:00:00Z",
+   "summary": "",
+   "attributes": {}
+  }
+ ],
+ "edges": [
+  {
+   "uuid": "11111111-1111-4111-8111-000000000016",
+   "group_id": "mara",
+   "source_node_uuid": "11111111-1111-4111-8111-000000000013",
+   "target_node_uuid": "11111111-1111-4111-8111-000000000014",
+   "created_at": "2026-03-01T00:00:00Z",
+   "name": "LIVES_IN",
+   "fact": "Mara lives in Oslo.",
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "expired_at": "2026-03-01T00:00:00Z",
+   "valid_at": "2020-05-01T00:00:00Z",
+   "invalid_at": "2025-02-01T00:00:00Z",
+   "reference_time": null,
+   "attributes": {}
+  },
+  {
+   "uuid": "11111111-1111-4111-8111-000000000017",
+   "group_id": "mara",
+   "source_node_uuid": "11111111-1111-4111-8111-000000000013",
+   "target_node_uuid": "11111111-1111-4111-8111-000000000015",
+   "created_at": "2026-03-01T00:00:00Z",
+   "name": "LIVES_IN",
+   "fact": "Mara lives in Bergen.",
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "expired_at": null,
+   "valid_at": "2025-02-01T00:00:00Z",
+   "invalid_at": null,
+   "reference_time": "2025-02-03T09:30:00Z",
+   "attributes": {}
+  },
+  {
+   "uuid": "11111111-1111-4111-8111-000000000018",
+   "group_id": "mara",
+   "source_node_uuid": "11111111-1111-4111-8111-000000000013",
+   "target_node_uuid": "11111111-1111-4111-8111-000000000015",
+   "created_at": "2026-03-01T00:00:00Z",
+   "name": "PLANS",
+   "fact": "Mara plans to rent a flat in Bergen.",
+   "episodes": [
+    "11111111-1111-4111-8111-000000000010"
+   ],
+   "expired_at": "2026-03-02T00:00:00Z",
+   "valid_at": null,
+   "invalid_at": null,
+   "reference_time": null,
+   "attributes": {}
+  }
+ ]
+}

@@ -1,0 +1,101 @@
+{
+ "agent_type": "memgpt_agent",
+ "core_memory": [
+  {
+   "created_at": "2025-04-01T03:47:12",
+   "description": null,
+   "is_template": false,
+   "label": "human",
+   "limit": 5000,
+   "metadata_": {},
+   "template_name": null,
+   "updated_at": "2025-04-02T10:00:00",
+   "value": "Name: Mara"
+  },
+  {
+   "created_at": "2025-04-01T03:47:12",
+   "description": null,
+   "is_template": false,
+   "label": "persona",
+   "limit": 5000,
+   "metadata_": {},
+   "template_name": null,
+   "updated_at": "2025-04-02T10:00:00",
+   "value": "I am a helper."
+  }
+ ],
+ "created_at": "2025-04-01T03:47:12",
+ "description": null,
+ "in_context_message_indices": [
+  0,
+  1
+ ],
+ "messages": [
+  {
+   "created_at": "2025-04-01T03:47:12.720714",
+   "group_id": null,
+   "model": "gpt-4o-mini",
+   "name": null,
+   "role": "system",
+   "content": [
+    {
+     "type": "text",
+     "text": "You are Letta..."
+    }
+   ],
+   "tool_call_id": null,
+   "tool_calls": [],
+   "tool_returns": [],
+   "updated_at": "2025-04-01T03:47:12"
+  },
+  {
+   "created_at": "2025-04-01T03:51:08.745024",
+   "group_id": null,
+   "model": "gpt-4o-mini",
+   "name": null,
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "{\"type\": \"user_message\", \"message\": \"My sister Theodora visits in May.\", \"time\": \"2025-03-31 08:51:08 PM PDT-0700\"}"
+    }
+   ],
+   "tool_call_id": null,
+   "tool_calls": [],
+   "tool_returns": [],
+   "updated_at": "2025-04-01T03:51:08"
+  },
+  {
+   "created_at": "2025-04-01T03:51:14.576989",
+   "group_id": null,
+   "model": "gpt-4o-mini",
+   "name": null,
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Private: be glad."
+    }
+   ],
+   "tool_call_id": null,
+   "tool_calls": [
+    {
+     "id": "call_1",
+     "type": "function",
+     "function": {
+      "name": "send_message",
+      "arguments": "{\"message\": \"How lovely!\"}"
+     }
+    }
+   ],
+   "tool_returns": [],
+   "updated_at": "2025-04-01T03:51:14"
+  }
+ ],
+ "metadata_": null,
+ "name": "old-helper",
+ "system": "You are Letta...",
+ "tags": [],
+ "tools": [],
+ "version": "0.6.47"
+}
