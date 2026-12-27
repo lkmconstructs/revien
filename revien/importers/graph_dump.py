@@ -14,7 +14,10 @@ missing, and may be a saved result page ({"items": [...], "next_cursor"}).
 
 What becomes what:
 
-    episode  one unit, its words verbatim, dated by its reference time.
+    episode  one unit, its words verbatim, dated by its reference time. When
+             a fact in the file was taken from it, the words are all it is
+             (``text_only``): the fact carries its own period, and a second
+             copy extracted from the words would outlive it.
     edge     one unit, the fact's sentence, linked to both entities, with
              valid_at/invalid_at as the claim's window. ``expired_at`` is
              when the tool RETIRED the fact, not when it stopped being true:
@@ -29,7 +32,7 @@ Embeddings are dropped: Revien makes its own.
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from revien.importers.base import (
     ImportUnit, error_unit, load_json, parse_iso_timestamp, render_turns,
@@ -126,11 +129,36 @@ def iter_units(path: str, dialect: Dialect,
             warn(f"{path}: \"{name}\" were left out: the tool wrote them from "
                  "the facts and episodes that are imported.")
 
-    yield from _episode_units(episodes, dialect)
+    partial = sum(1 for e in edges if e.get("episode_uuids_truncated"))
+    if partial:
+        warn(f"{path}: {partial} facts name only some of the episodes they came "
+             "from. Revien also takes facts from the episodes left unnamed.")
+
+    yield from _episode_units(episodes, _episodes_with_facts(episodes, edges), dialect)
     yield from _fact_units(edges, nodes, episodes, dialect)
 
 
-def _episode_units(episodes: List[Dict], dialect: Dialect) -> Iterator[ImportUnit]:
+def _origins(edge: Dict) -> List[str]:
+    """The ids of the episodes a fact was taken from."""
+    found = edge.get("episode_uuids") or edge.get("episodes") or []
+    return [str(u) for u in found] if isinstance(found, list) else []
+
+
+def _episodes_with_facts(episodes: List[Dict], edges: List[Dict]) -> Set[str]:
+    """Ids of the episodes that a fact in this file was taken from. Graphiti
+    records the link on both sides."""
+    facts = [e for e in edges if isinstance(e.get("fact"), str) and e["fact"].strip()]
+    ids = {_uuid(e) for e in facts} - {None}
+    cited = {u for e in facts for u in _origins(e)}
+    for ep in episodes:
+        links = ep.get("entity_edges")
+        if isinstance(links, list) and _uuid(ep) and ids & {str(u) for u in links}:
+            cited.add(_uuid(ep))
+    return cited
+
+
+def _episode_units(episodes: List[Dict], with_facts: Set[str],
+                   dialect: Dialect) -> Iterator[ImportUnit]:
     runtime = dialect.runtime
     for index, ep in enumerate(episodes):
         try:
@@ -161,6 +189,7 @@ def _episode_units(episodes: List[Dict], dialect: Dialect) -> Iterator[ImportUni
                 timestamp_source=at_source,
                 origin_runtime=runtime,
                 session_key=str(thread) if thread else None,
+                text_only=_uuid(ep) in with_facts,
                 metadata=_present({
                     "title": ep.get("name"), "kind": kind,
                     "source_description": ep.get("source_description"),
@@ -208,8 +237,7 @@ def _fact_units(edges: List[Dict], nodes: List[Dict], episodes: List[Dict],
                             or member.get(f"{end}_node_name"))
                     if isinstance(name, str) and name.strip() and name.strip() not in links:
                         links.append(name.strip())
-            origins = [str(u) for u in
-                       (edge.get("episode_uuids") or edge.get("episodes") or [])]
+            origins = _origins(edge)
             at, at_source = _said_at(edge, ("reference_time",))
             if at_source == "import":
                 # When it was said is when its first episode was said.

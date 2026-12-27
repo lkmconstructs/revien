@@ -129,7 +129,7 @@ Letta Code no longer writes agent files; its agents keep their memory as Markdow
 | | Becomes | Date it carries |
 |---|---|---|
 | Mem0 memory | one memory | when Mem0 last wrote it |
-| Zep / Graphiti episode | one memory, its words verbatim | its reference time |
+| Zep / Graphiti episode | one memory, its words verbatim; text only if a fact in the file came from it | its reference time |
 | Zep / Graphiti fact | one memory, linked to both entities | when its episode was said, else when the tool recorded it |
 | Letta memory block | one memory | when it was last edited (older files only) |
 | Letta messages | one memory per turn: what you said and the answer | when it was said |
@@ -139,7 +139,7 @@ The source's own id, user, agent, tags, categories and metadata are kept with ea
 
 **Facts that ended.** Zep and Graphiti record when a fact started and stopped being true. Revien keeps that period, so `revien recall --as-of 2025-03-01 "..."` finds what was true then, and everyday recall leaves out what is over. When the tool says a fact is over but not since when, it is kept and marked as over, with no end date made up. An expired or replaced Mem0 memory is treated the same way.
 
-The period belongs to the fact, not to the episode it came from. If an episode says "I prefer espresso." and the tool later ended that fact, the fact is retired here, but what Revien itself extracts from the episode's words is not.
+**Episodes the tool already read.** When the file holds a fact taken from an episode, Revien keeps that episode's full words and takes no facts of its own from them. Otherwise "I prefer espresso." would come back from the old message after the tool had ended that fact. The cost: something the episode says that the tool never made a fact of is found only when you ask for full text (`include_context`). Such an episode has no fact of its own to forget either: `revien forget --wording "..."` removes words from it. Episodes no fact came from are read by Revien as usual. If you imported an episode before the tool had read it, the next import that holds its facts retires what Revien had taken from it, except what you pinned or brought back and what another source also says. This goes by the links in the file, so save episodes and facts together; Zep can cut a fact's list of episodes short, and the command says so when it has.
 
 **More than one user.** Revien holds one person's memory. A Mem0 or Zep file with several users, or a Graphiti file with several groups, is refused until you say which are yours: `--user ID` or `--group ID`, repeated if you have more than one. Records from Zep's 2.x and 3.x libraries do not say whose they are, so save one user to a file. Agents are not users: every agent in a Letta file comes in.
 
@@ -154,6 +154,6 @@ The command says so when it leaves out records it found in the file.
 
 ## Good to know
 
-- **A plain `revien recall` returns** Mem0 memories, Zep and Graphiti facts, Letta passages and Letta blocks of up to 2,000 characters. Episodes, Letta turns and longer blocks are conversations and documents: recall returns what Revien extracts from them, and their full text on request (`include_context` over MCP and REST), as with a ChatGPT import.
+- **A plain `revien recall` returns** Mem0 memories, Zep and Graphiti facts, Letta passages and Letta blocks of up to 2,000 characters. Letta turns, longer blocks and episodes no fact came from are conversations and documents: recall returns what Revien extracts from them, and their full text on request (`include_context` over MCP and REST), as with a ChatGPT import.
 - **Rewording.** When a memory's wording has changed in the source, the next import rewrites it here. Names Revien picked up from the old wording stay. A memory you deleted in the source stays here: the file no longer mentions it, and Revien does not guess why.
 - Letta numbers its ids afresh in every file, so an agent is recognised by its name. If two of your agents share a name, import one of them with `--agent "Another name"`; otherwise each would overwrite the other's blocks.

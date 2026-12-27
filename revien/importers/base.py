@@ -240,7 +240,8 @@ class ImportUnit:
     `is_claim`: the content is one memory or fact the source already
     distilled, so it is stored whole as one claim. `valid_from` /
     `valid_until` / `no_longer_true`: what the source says about when it
-    held. See IngestionInput for all four."""
+    held. `text_only`: the source supplies this text's claims as units of
+    their own, so none are extracted from it. See IngestionInput for all."""
     source_id: str
     ingest_key: str
     content: str
@@ -257,6 +258,7 @@ class ImportUnit:
     valid_from: Optional[datetime] = None
     valid_until: Optional[datetime] = None
     no_longer_true: bool = False
+    text_only: bool = False
 
 
 @dataclass
@@ -351,6 +353,7 @@ def run_import(
                     valid_from=unit.valid_from,
                     valid_until=unit.valid_until,
                     no_longer_true=unit.no_longer_true,
+                    text_only=unit.text_only,
                 ))
             except Exception as exc:  # noqa: BLE001 - one bad unit must not sink the batch
                 if len(report.errors) < _MAX_IMPORT_ERRORS:

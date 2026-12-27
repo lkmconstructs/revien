@@ -209,6 +209,13 @@ class IngestionInput:
     # periods), and rewritten in place when the unit's wording changes. Needs
     # an ingest_key, like the validity above.
     is_claim: bool = False
+    # The claims in this content are supplied separately, by the source that
+    # already took them from it (a chat message whose facts are in the same
+    # export, each with its own lifecycle). Only the words and the names in
+    # them are kept: a claim extracted here would be a second copy that stays
+    # live after the source has ended its fact. Claims an earlier ingest of
+    # the same unit extracted are retired. Needs an ingest_key.
+    text_only: bool = False
 
     def __post_init__(self):
         if self.timestamp_source not in TIMESTAMP_SOURCES:
@@ -216,9 +223,12 @@ class IngestionInput:
                 f"timestamp_source must be one of {TIMESTAMP_SOURCES}, "
                 f"got {self.timestamp_source!r}")
         if (self.valid_from or self.valid_until or self.no_longer_true
-                or self.is_claim) and not (self.ingest_key or "").strip():
-            raise ValueError("valid_from, valid_until, no_longer_true and "
-                             "is_claim need an ingest_key")
+                or self.is_claim or self.text_only
+                ) and not (self.ingest_key or "").strip():
+            raise ValueError("valid_from, valid_until, no_longer_true, "
+                             "is_claim and text_only need an ingest_key")
+        if self.is_claim and self.text_only:
+            raise ValueError("is_claim and text_only exclude each other")
 
 
 @dataclass
@@ -385,6 +395,7 @@ class IngestionPipeline:
         """
         out = self._ingest(input_data)
         self._apply_validity(input_data, out)
+        self._apply_text_only(input_data, out)
         try:
             from revien.forget import gate as _g
             problem = _g.key_problem(self.store)
@@ -406,14 +417,21 @@ class IngestionPipeline:
                     extraction: ExtractionResult) -> Optional[Node]:
         """For an ``is_claim`` input: put the whole claim into ``extraction``
         in place of the pieces the extractor cut from it, and return its node.
-        The pieces only lend it their type (a decision stays a decision)."""
+        The pieces only lend it their type (a decision stays a decision).
+        A ``text_only`` input loses its pieces the same way and gets no claim."""
         ctx = extraction.context_node
-        if not input_data.is_claim or ctx is None:
+        if not (input_data.is_claim or input_data.text_only) or ctx is None:
             return None
         names = [n for n in extraction.nodes if n is not ctx
                  and n.node_type in (NodeType.ENTITY, NodeType.TOPIC)]
         kept = {ctx.node_id, *(n.node_id for n in names)}
         pieces = [n for n in extraction.nodes if n.node_id not in kept]
+        extraction.nodes[:] = [ctx, *names]
+        extraction.edges[:] = [
+            e for e in extraction.edges
+            if e.source_node_id in kept and e.target_node_id in kept]
+        if input_data.text_only:
+            return None
         claim = Node(
             node_type=pieces[0].node_type if pieces else NodeType.FACT,
             label=" ".join(input_data.content.split())[:200],
@@ -423,11 +441,8 @@ class IngestionPipeline:
             confidence=0.8,
             metadata={self.CLAIM_KEY: input_data.ingest_key},
         )
-        extraction.nodes[:] = [ctx, *names, claim]
-        extraction.edges[:] = [
-            e for e in extraction.edges
-            if e.source_node_id in kept and e.target_node_id in kept
-        ] + [
+        extraction.nodes.append(claim)
+        extraction.edges += [
             Edge(edge_type=EdgeType.RELATED_TO, source_node_id=claim.node_id,
                  target_node_id=n.node_id, weight=0.5 if n is ctx else 0.7)
             for n in [ctx, *names] if n.node_type != NodeType.TOPIC]
@@ -508,6 +523,53 @@ class IngestionPipeline:
                     self.ops.invalidate_node(
                         node_id, reason=self.ENDED_REASON,
                         construct_id=input_data.ingest_key or input_data.source_id)
+
+    #: ``_invalidated_reason`` of a claim extracted from a text whose source
+    #: supplies its claims itself, and the mark on that text's context node.
+    TEXT_ONLY_REASON = "stated_by_source"
+    TEXT_ONLY_KEY = "text_only"
+
+    def _apply_text_only(self, input_data: IngestionInput,
+                         out: IngestionOutput) -> None:
+        """Retire the claims an earlier ingest of this ``text_only`` unit
+        extracted, from before its source had taken facts from it.
+
+        Runs after an unchanged re-import too. The same claims are spared as
+        in _apply_validity (pinned, revived, or said by another unit), except
+        that a unit which is text-only itself no longer says anything."""
+        if not input_data.text_only or not out.context_node_id or out.suppressed:
+            return
+        with self.store._capture_lock, self.store.transaction(immediate=True):
+            ctx = self.store.get_node(out.context_node_id)
+            if ctx is None:
+                return
+            if not (ctx.metadata or {}).get(self.TEXT_ONLY_KEY):
+                self.store.update_node(
+                    ctx.node_id, _audit_op="text_only",
+                    _audit_actor=input_data.ingest_key,
+                    metadata={**(ctx.metadata or {}), self.TEXT_ONLY_KEY: True})
+            origin, _ = _resolve_origin(input_data)
+            owner = self._unit_ref(input_data, origin).owner
+            ids = {m["node_id"] for m in self.store.nodes_of_unit(owner)}
+            provenance = self.store.get_provenance_bulk(ids)
+            for node_id, node in self.store.get_nodes_bulk(sorted(ids)).items():
+                if (node is None or node.pinned or node.invalidated_at is not None
+                        or node.node_type in (
+                            NodeType.CONTEXT, NodeType.ENTITY, NodeType.TOPIC)
+                        or "_revived_at" in (node.metadata or {})
+                        or not all(p["unit_id"] == owner
+                                   or self._is_text_only(p["unit_id"])
+                                   for p in provenance[node_id])):
+                    continue
+                self.ops.invalidate_node(
+                    node_id, reason=self.TEXT_ONLY_REASON,
+                    construct_id=input_data.ingest_key)
+
+    def _is_text_only(self, unit_id: str) -> bool:
+        ids = [m["node_id"] for m in self.store.nodes_of_unit(unit_id)]
+        return any(n.node_type == NodeType.CONTEXT
+                   and (n.metadata or {}).get(self.TEXT_ONLY_KEY)
+                   for n in self.store.get_nodes_bulk(ids).values() if n)
 
     def _ingest(self, input_data: IngestionInput) -> IngestionOutput:
         # A source id, a session or a project key can carry a secret (a URL
@@ -943,7 +1005,8 @@ class IngestionPipeline:
         governance: List = []
         #    A claim its source says is over is history: it never displaces a
         #    live one.
-        if self.csl is not None and context_id and not claim_has_ended(input_data):
+        if (self.csl is not None and context_id and not input_data.text_only
+                and not claim_has_ended(input_data)):
             ctx_node = self.store.get_node(context_id)
             if ctx_node is not None:
                 try:
@@ -1069,7 +1132,7 @@ class IngestionPipeline:
             source_id=input_data.source_id,
         )
         # Once a claim, always one: left out here, the old wording would stand.
-        if not input_data.is_claim and self._claim_of(
+        if not input_data.is_claim and not input_data.text_only and self._claim_of(
                 unit.owner, input_data.ingest_key) is not None:
             input_data.is_claim = True
         claim = self._claim_node(input_data, extraction)
@@ -1296,7 +1359,8 @@ class IngestionPipeline:
 
         # Governance parity with ingest(): best-effort, never breaks ingest.
         governance: List = []
-        if self.csl is not None and not claim_has_ended(input_data):
+        if (self.csl is not None and not input_data.text_only
+                and not claim_has_ended(input_data)):
             refreshed = self.store.get_node(ctx_id)
             if refreshed is not None:
                 try:

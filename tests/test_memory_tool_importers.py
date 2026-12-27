@@ -254,6 +254,156 @@ def test_facts_carry_their_period_and_entities(module, name, store):
     assert "Mara lives in Oslo." in then and "Mara lives in Bergen." not in then
 
 
+# An episode a fact was taken from is text only: the fact has a lifecycle, and
+# a copy extracted from the episode would outlive it.
+
+def _espresso(ended=True, facts=True):
+    """Two Graphiti episodes: "e1" with a fact taken from it, "e2" with none."""
+    when = {"group_id": "g", "created_at": "2025-01-01T00:00:00Z"}
+    episode = {**when, "name": "m", "source": "text", "valid_at": "2025-01-01T00:00:00Z"}
+    return {
+        "episodes": [
+            {**episode, "uuid": "e1", "content": "I prefer espresso."},
+            {**episode, "uuid": "e2", "content": "We decided to use the north harbor entrance."}],
+        "nodes": [{**when, "uuid": "n1", "name": "Mara"},
+                  {**when, "uuid": "n2", "name": "espresso"}],
+        "edges": [{
+            **when, "uuid": "f1", "name": "PREFERS", "fact": "Mara prefers espresso.",
+            "source_node_uuid": "n1", "target_node_uuid": "n2", "episodes": ["e1"],
+            "valid_at": "2025-01-01T00:00:00Z",
+            "invalid_at": "2025-06-01T00:00:00Z" if ended else None,
+        }] if facts else [],
+    }
+
+
+def _live_claims(store, text):
+    return [n for n in claims(store, text)
+            if n.invalidated_at is None and n.node_type != NodeType.CONTEXT]
+
+
+def test_an_ended_fact_does_not_come_back_from_its_episode(tmp_path, store):
+    run_import(units(graphiti, _espresso(), tmp_path), IngestionPipeline(store))
+    assert not _live_claims(store, "espresso")
+    engine = RetrievalEngine(store)
+    now = [r.content for r in engine.recall("What does Mara prefer, espresso?").results]
+    assert not any("prefer" in text for text in now)
+    # The words themselves are kept, and so is the fact, inside its period.
+    [episode] = [n for n in claims(store, "I prefer espresso.")]
+    assert episode.node_type == NodeType.CONTEXT and episode.invalidated_at is None
+    then = recalled(store, "What does Mara prefer, espresso?", as_of=utc(2025, 3, 1))
+    assert "Mara prefers espresso." in then
+
+
+def test_an_episode_no_fact_came_from_is_read_as_before(tmp_path, store):
+    found = {u.source_id: u.text_only for u in units(graphiti, _espresso(), tmp_path)}
+    assert found == {"graphiti:episode:e1": True, "graphiti:episode:e2": False,
+                     "graphiti:fact:f1": False}
+    run_import(units(graphiti, _espresso(), tmp_path), IngestionPipeline(store))
+    assert any(n.node_type == NodeType.DECISION for n in _live_claims(store, "north harbor"))
+
+
+def test_which_episodes_a_fact_came_from(tmp_path, capsys):
+    def text_only(data):
+        return {u.source_id for u in units(graphiti, data, tmp_path) if u.text_only}
+    # Graphiti's link from the episode's side is enough.
+    data = _espresso()
+    data["edges"][0]["episodes"] = []
+    assert not text_only(data)
+    data["episodes"][0]["entity_edges"] = ["f1"]
+    assert text_only(data) == {"graphiti:episode:e1"}
+    # A fact the file lacks, or one with no words, replaces nothing.
+    data["episodes"][0]["entity_edges"] = ["not-here"]
+    assert not text_only(data)
+    data = _espresso()
+    data["edges"][0]["fact"] = " "
+    assert not text_only(data)
+    assert {u.content for u in load(zep, "zep_v4.json") if u.text_only} == {
+        "User: I just moved from Oslo to Bergen."}
+    capsys.readouterr()
+    data = _espresso()
+    data["edges"][0]["episode_uuids_truncated"] = True
+    text_only(data)
+    assert "1 facts name only some of the episodes" in capsys.readouterr().err
+
+
+def test_facts_that_arrive_later_replace_what_was_extracted(tmp_path, store):
+    """Imported before the tool had read them, two episodes say the same thing.
+    Once both have facts, neither still speaks for the extracted copy."""
+    before, after = _espresso(facts=False), _espresso(ended=False)
+    for data in (before, after):
+        data["episodes"][0]["content"] = "Jonas Berg asked me. I prefer espresso."
+        data["episodes"].append({**data["episodes"][0], "uuid": "e3"})
+    after["edges"][0]["episodes"].append("e3")
+    pipe = IngestionPipeline(store)
+    run_import(units(graphiti, before, tmp_path), pipe)
+    extracted = _live_claims(store, "espresso")
+    names = store.list_nodes(node_type=NodeType.ENTITY, limit=100)
+    assert extracted and any("Jonas" in n.label for n in names)
+    report = run_import(units(graphiti, after, tmp_path), pipe)
+    assert report.units_unchanged == 3
+    for old in extracted:
+        node = store.get_node(old.node_id)
+        assert node.metadata["_invalidated_reason"] == "stated_by_source"
+    assert [n.content for n in _live_claims(store, "espresso")] == ["Mara prefers espresso."]
+    # A name is shared vocabulary: it stays.
+    assert all(store.get_node(n.node_id).invalidated_at is None for n in names)
+    # Nothing is written the next time.
+    stored = {n.node_id: n.model_dump() for n in store.list_nodes(limit=1000)}
+    run_import(units(graphiti, after, tmp_path), pipe)
+    assert {n.node_id: n.model_dump() for n in store.list_nodes(limit=1000)} == stored
+    episode = context(store, units(graphiti, after, tmp_path)[0])
+    ops = [a["op"] for a in store.get_node_audit(episode.node_id)]
+    assert ops.count("text_only") == 1
+
+
+@pytest.mark.parametrize("keep", ["pinned", "revived", "said elsewhere"])
+def test_text_only_spares_what_a_person_or_another_source_keeps(keep, tmp_path, store):
+    pipe = IngestionPipeline(store)
+    run_import(units(graphiti, _espresso(facts=False), tmp_path), pipe)
+    [claim] = _live_claims(store, "espresso")
+    if keep == "pinned":
+        store.update_node(claim.node_id, pinned=True)
+    elif keep == "revived":
+        pipe.ops.invalidate_node(claim.node_id, reason="x")
+        pipe.ops.revive_node(claim.node_id, reason="wanted")
+    else:
+        pipe.ingest(IngestionInput(source_id="mcp", content="I prefer espresso."))
+    run_import(units(graphiti, _espresso(), tmp_path), pipe)
+    assert store.get_node(claim.node_id).invalidated_at is None
+
+
+def test_a_text_only_episode_that_changes_stays_text_only(tmp_path, store):
+    pipe = IngestionPipeline(store)
+    run_import(units(graphiti, _espresso(), tmp_path), pipe)
+    data = _espresso()
+    data["episodes"][0]["content"] = "I prefer espresso. We decided to use Postgres."
+    run_import(units(graphiti, data, tmp_path), pipe)
+    assert not _live_claims(store, "espresso") and not _live_claims(store, "Postgres")
+    assert any("Postgres" in n.content for n in store.list_nodes(
+        node_type=NodeType.CONTEXT, limit=100))
+
+
+def test_a_text_only_episode_never_displaces_a_live_fact(store, monkeypatch):
+    monkeypatch.setenv("REVIEN_CSL", "1")
+    pipe = IngestionPipeline(store)
+    live = fact("zep:fact:1", "My favorite color is blue.", timestamp=utc(2025, 1, 1))
+    said = fact("zep:episode:2", "My favorite color is green.",
+                timestamp=utc(2025, 6, 1), text_only=True)
+    run_import([live, said], pipe)
+    assert context(store, live).invalidated_at is None
+    said.content = "My favorite color is green now."
+    run_import([said], pipe)
+    assert context(store, live).invalidated_at is None
+
+
+def test_text_only_input_needs_a_key_and_is_not_a_claim():
+    with pytest.raises(ValueError, match="ingest_key"):
+        IngestionInput(source_id="x", content="y", text_only=True)
+    with pytest.raises(ValueError, match="exclude"):
+        IngestionInput(source_id="x", content="y", ingest_key="k",
+                       text_only=True, is_claim=True)
+
+
 def test_zep_v4_episodes_and_dates(capsys):
     found = by_content(load(zep, "zep_v4.json"))
     said = found["User: I just moved from Oslo to Bergen."]
@@ -608,6 +758,16 @@ def test_forgotten_wording_stays_out_after_a_reimport(module, data, tmp_path, st
                 if "north harbor" in n.content or "north harbor" in n.label]
     # Everything else in the file is still there.
     assert report.units_unchanged > 0
+
+
+def test_words_forgotten_from_a_text_only_episode_stay_out(tmp_path, store):
+    """It has no claim of its own to forget, so its words are named instead."""
+    pipe = IngestionPipeline(store)
+    run_import(units(graphiti, _espresso(), tmp_path), pipe)
+    GraphOperations(store).forget_wording("prefer espresso")
+    assert not claims(store, "I prefer espresso")
+    report = run_import(units(graphiti, _espresso(), tmp_path), pipe)
+    assert report.errors == [] and not claims(store, "I prefer espresso")
 
 
 # ── dates ─────────────────────────────────────────────────
