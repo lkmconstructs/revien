@@ -139,6 +139,8 @@ The source's own id, user, agent, tags, categories and metadata are kept with ea
 
 **Facts that ended.** Zep and Graphiti record when a fact started and stopped being true. Revien keeps that period, so `revien recall --as-of 2025-03-01 "..."` finds what was true then, and everyday recall leaves out what is over. When the tool says a fact is over but not since when, it is kept and marked as over, with no end date made up. An expired or replaced Mem0 memory is treated the same way.
 
+The period belongs to the fact, not to the episode it came from. If an episode says "I prefer espresso." and the tool later ended that fact, the fact is retired here, but what Revien itself extracts from the episode's words is not.
+
 **More than one user.** Revien holds one person's memory. A Mem0 or Zep file with several users, or a Graphiti file with several groups, is refused until you say which are yours: `--user ID` or `--group ID`, repeated if you have more than one. Records from Zep's 2.x and 3.x libraries do not say whose they are, so save one user to a file. Agents are not users: every agent in a Letta file comes in.
 
 ## What does not

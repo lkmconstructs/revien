@@ -433,16 +433,29 @@ class IngestionPipeline:
             for n in [ctx, *names] if n.node_type != NodeType.TOPIC]
         return claim
 
-    def _claim_of(self, owner: str) -> Optional[Node]:
-        """The node that holds this unit's one claim, when it has one."""
+    def _claim_of(self, owner: str, ingest_key: Optional[str]) -> Optional[Node]:
+        """The node that holds this unit's one claim, when it has one. A
+        claim the unit only vouches for (dedup merged a mention into it) is
+        another unit's: CLAIM_KEY names whose."""
         ids = [m["node_id"] for m in self.store.nodes_of_unit(owner)]
         return next((n for n in self.store.get_nodes_bulk(ids).values()
-                     if self.CLAIM_KEY in (n.metadata or {})), None)
+                     if ingest_key
+                     and (n.metadata or {}).get(self.CLAIM_KEY) == ingest_key), None)
 
     def _store_claim(self, claim: Node, owner: str) -> tuple:
         """(node, is_new). A unit has one claim node: a changed wording
-        rewrites it, so the old wording is not left standing as a fact."""
-        node = self._claim_of(owner)
+        rewrites it, so the old wording is not left standing as a fact. When
+        another unit vouches for the old wording it does stand, as that
+        unit's, and the claim moves to a node of its own."""
+        node = self._claim_of(owner, claim.metadata[self.CLAIM_KEY])
+        if node is not None and any(
+                p["unit_id"] != owner for p in
+                self.store.get_provenance_bulk([node.node_id])[node.node_id]):
+            self.store.update_node(
+                node.node_id, _audit_op="claim_moved", _audit_actor=owner,
+                metadata={k: v for k, v in node.metadata.items()
+                          if k != self.CLAIM_KEY})
+            node = None
         if node is None:
             return self.store.add_node(claim, owner=(owner, 1, 1)), True
         return self.store.update_node(
@@ -1056,7 +1069,8 @@ class IngestionPipeline:
             source_id=input_data.source_id,
         )
         # Once a claim, always one: left out here, the old wording would stand.
-        if not input_data.is_claim and self._claim_of(unit.owner) is not None:
+        if not input_data.is_claim and self._claim_of(
+                unit.owner, input_data.ingest_key) is not None:
             input_data.is_claim = True
         claim = self._claim_node(input_data, extraction)
         extraction_ctx_id = (

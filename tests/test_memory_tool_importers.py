@@ -428,6 +428,44 @@ def test_a_reworded_memory_replaces_its_old_wording(store):
                                                  include_context=True)
 
 
+def _claim_a_note_also_names(store):
+    """An imported claim that a plain note's fact was merged into."""
+    pipe = IngestionPipeline(store)
+    memory = fact("mem0:memory:1", "Dark mode", is_claim=True)
+    note = fact("note:b", "I always use dark mode")
+    run_import([memory, note], pipe)
+    shared = own_claim(store, memory)
+    vouched = {p["unit_id"] for p in store.get_provenance_bulk(
+        [shared.node_id])[shared.node_id]}
+    assert vouched == {"item:mem0:memory:1", "item:note:b"}
+    return pipe, memory, shared
+
+
+def test_a_note_that_grows_does_not_rewrite_an_imported_claim(store):
+    """Vouching for a claim is not owning it: only the unit that brought the
+    claim may change its words."""
+    pipe, memory, shared = _claim_a_note_also_names(store)
+    grown = "I always use dark mode. We decided to use Postgres."
+    run_import([fact("note:b", grown)], pipe)
+    after = own_claim(store, memory)
+    assert (after.node_id, after.label, after.content) == (
+        shared.node_id, "Dark mode", "Dark mode")
+    found = store.list_nodes(limit=1000)
+    assert not [n for n in found if (n.metadata or {}).get("claim_of") == "note:b"]
+    # The note still went through ordinary extraction.
+    assert any(n.node_type.value == "decision" for n in found)
+
+
+def test_a_reworded_memory_leaves_the_words_another_unit_still_says(store):
+    pipe, memory, shared = _claim_a_note_also_names(store)
+    for text in ("Light mode only", "Light mode on weekdays"):
+        run_import([fact("mem0:memory:1", text, is_claim=True)], pipe)
+        moved = own_claim(store, memory)
+        assert moved.content == text and moved.node_id != shared.node_id
+    old = store.get_node(shared.node_id)
+    assert old.content == "Dark mode" and old.invalidated_at is None
+
+
 def test_a_claim_that_grows_into_a_document_leaves_no_old_wording(store):
     pipe = IngestionPipeline(store)
     old = fact("letta:block:a:human", "Mara lives in Oslo.", is_claim=True)
