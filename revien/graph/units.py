@@ -99,9 +99,10 @@ def node_likely_unit(
         return session_unit(origin_runtime, session_key)
     src = source_id or ""
     if src.startswith(("openai:conversation:", "chatgpt:conversation:",
-                       "claude:conversation:", "readwise:")):
-        # an importer's source id is its ingest key: the conversation or
-        # highlight id from the export
+                       "claude:conversation:", "readwise:",
+                       "mem0:", "zep:", "letta:", "graphiti:")):
+        # an importer's source id is its ingest key: the conversation,
+        # highlight, memory or fact id from the export
         return item_unit(src)
     if src.startswith("vault:"):
         return src

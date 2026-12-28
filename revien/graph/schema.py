@@ -181,7 +181,7 @@ class Node(BaseModel):
     # Origin Layer (WS0): where the words actually came from, independent of
     # source_id's free-form conventions. origin_runtime is the producing
     # system (claude-code/codex/hermes/ollama/openai/langchain/obsidian/
-    # file/api/chatgpt/claude/readwise); origin_source is how it arrived
+    # file/api/chatgpt/claude/readwise/mem0/zep/letta/graphiti); origin_source is how it arrived
     # (live/import/vault/watch/api). project_key/session_key are the
     # adapter's own project/session identifiers when it has them. All four
     # are nullable — unknown/unrecognized sources stay None, never guessed.

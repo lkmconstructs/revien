@@ -1,0 +1,26 @@
+{
+ "results": [
+  {
+   "id": "11111111-1111-4111-8111-000000000040",
+   "memory": "Mara lives in Bergen.",
+   "hash": "h1",
+   "metadata": {
+    "topic": "home"
+   },
+   "created_at": "2025-02-03T09:30:00+00:00",
+   "updated_at": "2025-05-01T09:30:00+00:00",
+   "user_id": "mara"
+  },
+  {
+   "id": "11111111-1111-4111-8111-000000000041",
+   "memory": "Mara has a library card.",
+   "hash": "h2",
+   "metadata": null,
+   "created_at": "2025-03-01T08:00:00+00:00",
+   "updated_at": "2025-03-01T08:00:00+00:00",
+   "user_id": "mara",
+   "run_id": "run-1",
+   "expiration_date": "2025-06-30"
+  }
+ ]
+}

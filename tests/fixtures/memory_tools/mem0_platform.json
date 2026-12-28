@@ -1,0 +1,102 @@
+[
+ {
+  "count": 4,
+  "next": "http://127.0.0.1:40105/v3/memories/?page=2",
+  "previous": null,
+  "results": [
+   {
+    "id": "11111111-1111-4111-8111-000000000030",
+    "memory": "Mara lives in Oslo.",
+    "user_id": "mara",
+    "agent_id": null,
+    "app_id": null,
+    "session_id": null,
+    "metadata": {
+     "from": "chat"
+    },
+    "categories": [
+     "location"
+    ],
+    "structured_attributes": {
+     "year": 2025
+    },
+    "replaced_by": "11111111-1111-4111-8111-000000000031",
+    "synthesized": false,
+    "expiration_date": null,
+    "created_at": "2025-01-15T10:30:00-08:00",
+    "updated_at": "2025-01-15T10:30:00-08:00"
+   },
+   {
+    "id": "11111111-1111-4111-8111-000000000031",
+    "memory": "Mara lives in Bergen.",
+    "user_id": "mara",
+    "agent_id": null,
+    "app_id": null,
+    "session_id": null,
+    "metadata": {
+     "from": "chat"
+    },
+    "categories": [
+     "location"
+    ],
+    "structured_attributes": {
+     "year": 2025
+    },
+    "replaced_by": null,
+    "synthesized": false,
+    "expiration_date": null,
+    "created_at": "2025-02-03T09:30:00Z",
+    "updated_at": "2025-02-03T09:30:00Z"
+   }
+  ]
+ },
+ {
+  "count": 4,
+  "next": null,
+  "previous": null,
+  "results": [
+   {
+    "id": "11111111-1111-4111-8111-000000000032",
+    "memory": "Mara has a library card.",
+    "user_id": "mara",
+    "agent_id": null,
+    "app_id": null,
+    "session_id": null,
+    "metadata": {
+     "from": "chat"
+    },
+    "categories": null,
+    "structured_attributes": {
+     "year": 2025
+    },
+    "replaced_by": null,
+    "synthesized": false,
+    "expiration_date": "2025-06-30",
+    "created_at": "2025-03-01T08:00:00Z",
+    "updated_at": "2025-03-01T08:00:00Z"
+   },
+   {
+    "id": "11111111-1111-4111-8111-000000000033",
+    "memory": "Mara likes strong coffee.",
+    "user_id": "mara",
+    "agent_id": null,
+    "app_id": null,
+    "session_id": null,
+    "metadata": {
+     "from": "chat"
+    },
+    "categories": [
+     "food"
+    ],
+    "structured_attributes": {
+     "year": 2025
+    },
+    "replaced_by": null,
+    "synthesized": false,
+    "expiration_date": null,
+    "created_at": "2025-04-01T08:00:00Z",
+    "updated_at": "2025-04-01T08:00:00Z"
+   }
+  ]
+ }
+]
