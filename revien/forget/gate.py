@@ -519,9 +519,11 @@ def enforce_after_write(store, unit: UnitRef, content: str, new_ids, merged_ids=
                     if not new_label.strip():
                         first = next(iter(scrub.iter_sentences(new_text)), None)
                         new_label = (first[2] if first else "[removed]")[:200]
+                    moved = store.moved_quotes(conn, nid, text, new_text)
                     conn.execute(
                         "UPDATE nodes SET content = ?, label = ? WHERE node_id = ?",
                         (new_text, new_label[:200], nid))
+                    store.place_quotes(conn, moved)
                     store._enqueue_embed_stmt(conn, nid)
                     _scrub_audit_rows(conn, nid, forgotten)
             elif nid in fresh and (

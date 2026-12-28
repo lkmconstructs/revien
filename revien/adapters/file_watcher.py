@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from revien.ingestion.spoken import compose, speaker_of
+
 from .base import RevienAdapter
 
 
@@ -109,10 +111,10 @@ class FileWatcherAdapter(RevienAdapter):
                         role = obj.get("role", "")
                         if content:
                             prefix = f"{role}: " if role else ""
-                            lines.append(f"{prefix}{content}")
+                            lines.append((prefix, str(content), speaker_of(role)))
                 except json.JSONDecodeError:
                     continue
-        return "\n".join(lines)
+        return compose(lines)
 
     def _read_json(self, filepath: Path) -> str:
         """Read JSON file, extracting meaningful text."""
@@ -126,14 +128,14 @@ class FileWatcherAdapter(RevienAdapter):
                 parts = []
                 for item in data:
                     if isinstance(item, str):
-                        parts.append(item)
+                        parts.append(("", item, None))
                     elif isinstance(item, dict):
                         content = item.get("content") or item.get("text") or ""
                         role = item.get("role", "")
                         if content:
                             prefix = f"{role}: " if role else ""
-                            parts.append(f"{prefix}{content}")
-                return "\n".join(parts)
+                            parts.append((prefix, str(content), speaker_of(role)))
+                return compose(parts)
             elif isinstance(data, dict):
                 return data.get("content") or data.get("text") or json.dumps(data)
             return str(data)

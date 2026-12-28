@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from revien.ingestion.spoken import ASSISTANT, USER, compose
+
 from .base import RevienAdapter, parse_message_timestamp
 
 
@@ -233,9 +235,9 @@ class CodexAdapter(RevienAdapter):
                     if role == "user":
                         if content.lstrip().startswith(_USER_NOISE_PREFIXES):
                             continue
-                        messages.append(f"User: {content}")
+                        messages.append(("User: ", content, USER))
                     elif role == "assistant":
-                        messages.append(f"Assistant: {content}")
+                        messages.append(("Assistant: ", content, ASSISTANT))
                     # developer/system roles are instructions, not conversation.
                     if len(messages) > before:
                         # Envelope lines carry the time on the line; bare
@@ -248,7 +250,7 @@ class CodexAdapter(RevienAdapter):
         except Exception:
             return None, project_name, None
 
-        return (("\n".join(messages) if messages else None), project_name,
+        return ((compose(messages) if messages else None), project_name,
                 (min(stamps) if stamps else None))
 
     def _extract_content(self, item: Dict) -> Optional[str]:

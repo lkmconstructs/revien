@@ -306,6 +306,8 @@ Interactive docs at `http://localhost:7437/docs` when the daemon is running.
 
 An app that saves conversations one item at a time (a chat turn, say) can name each item with `ingest_key` on `/v1/ingest`. Revien then records which nodes that item vouched for, so `POST /v1/nodes/{context id}/archive` can hide the item and what was learned only from it in one call, and `/revive` can bring it all back.
 
+Tell Revien who said it, if you know: send a conversation as `"messages": [{"role": "user", "content": "..."}, ...]` in place of `content`, or add `"speaker": "user"` when one speaker said all of it. Revien keeps a person's words apart from an assistant's. Left out, the speaker is recorded as unknown, and never guessed.
+
 recall supports TOON output (`format: "toon"` on `/v1/recall`, `--format toon` on the CLI) — measured −25% tokens vs compact JSON, −46% vs 2-space JSON (tiktoken cl100k_base, lossless round-trip verified; `revien_bench/measure_toon.py`).
 
 ---

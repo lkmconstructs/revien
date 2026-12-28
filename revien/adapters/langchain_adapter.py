@@ -43,6 +43,7 @@ from revien.dates import DATE_NOTE, said_date
 from revien.graph.store import GraphStore
 from revien.graph.schema import EdgeType, NodeType
 from revien.ingestion.pipeline import IngestionInput, IngestionPipeline
+from revien.ingestion.spoken import ASSISTANT, USER, said_by
 from revien.retrieval.engine import RetrievalEngine
 
 
@@ -227,7 +228,7 @@ class RevienMemory(BaseMemory if LANGCHAIN_AVAILABLE else _MissingLangChainStub)
             # Create input node
             input_ingestion = IngestionInput(
                 source_id=self.session_scope or "langchain",
-                content=user_input,
+                content=said_by(USER, user_input),
                 content_type="conversation",
                 timestamp=datetime.now(timezone.utc),
                 timestamp_source="capture",
@@ -244,7 +245,7 @@ class RevienMemory(BaseMemory if LANGCHAIN_AVAILABLE else _MissingLangChainStub)
             # Create output node
             output_ingestion = IngestionInput(
                 source_id=self.session_scope or "langchain",
-                content=ai_output,
+                content=said_by(ASSISTANT, ai_output or ""),
                 content_type="conversation",
                 timestamp=datetime.now(timezone.utc),
                 timestamp_source="capture",

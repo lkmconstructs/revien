@@ -27,6 +27,7 @@ from revien.graph.operations import GraphOperations
 from revien.graph.clustering import CommunityDetector
 from revien.graph.units import item_unit
 from revien.ingestion.pipeline import IngestionInput, IngestionOutput, IngestionPipeline, TIMESTAMP_SOURCES
+from revien.ingestion.spoken import SPEAKERS, compose, said_by, speaker_of
 from revien.retrieval.engine import RetrievalEngine, RetrievalResponse
 from revien.semantic.index import SemanticIndex
 from revien.skills.ingest import sort_user_before_engine
@@ -36,9 +37,22 @@ from revien.validation import ValidationError, validate_ingest, validate_recall
 
 # ── Request/Response Models ───────────────────────────────
 
+class IngestMessage(BaseModel):
+    role: str
+    content: str
+
+
 class IngestRequest(BaseModel):
     source_id: str
-    content: str
+    # The text, or `messages` in its place: a conversation, message by
+    # message, joined here as "User: ..." / "Assistant: ..." lines.
+    content: str = ""
+    messages: Optional[List[IngestMessage]] = None
+    # Who said `content`, when one speaker said all of it: "user" (the person
+    # whose memory this is) or "assistant" (a model). Omitted: unknown, and
+    # recorded as unknown. A message's role answers the same question; a role
+    # other than those two (or "human" and "ai") is unknown.
+    speaker: Optional[str] = None
     content_type: str = "conversation"
     timestamp: Optional[str] = None
     # Where `timestamp` came from (content/capture/mtime/import). Omitted:
@@ -578,13 +592,29 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             http_request.client.host if http_request.client else "",
             http_request.headers.get("authorization", ""),
         )
+        content = request.content
+        if request.messages is not None:
+            if content or request.speaker is not None:
+                raise HTTPException(
+                    400, "Send messages, or content (with an optional "
+                         "speaker), not both")
+            content = compose(
+                (f"{m.role.strip().capitalize() or 'Unknown'}: ", m.content,
+                 speaker_of(m.role))
+                for m in request.messages if m.content.strip())
+        elif request.speaker is not None:
+            if request.speaker not in SPEAKERS:
+                raise HTTPException(
+                    400, f"Invalid speaker ({'|'.join(SPEAKERS)} expected): "
+                         f"{request.speaker}")
+            content = said_by(request.speaker, content)
         # Shared validation core (revien/validation.py) — same rules as the
         # MCP and Hermes faces. An unparseable timestamp is a 400 now, not a
         # silent drop; blank content/source_id and unknown content_type are
         # refused before they create empty memories.
         try:
             ts = validate_ingest(
-                content=request.content,
+                content=content,
                 source_id=request.source_id,
                 content_type=request.content_type,
                 timestamp=request.timestamp,
@@ -603,7 +633,7 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
                      f"expected one of {sorted(TIMESTAMP_SOURCES)}")
         input_data = IngestionInput(
             source_id=request.source_id,
-            content=request.content,
+            content=content,
             content_type=request.content_type,
             timestamp=ts,
             timestamp_source=request.timestamp_source

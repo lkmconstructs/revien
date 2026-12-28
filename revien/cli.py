@@ -784,11 +784,14 @@ def aliases(db: Optional[str], remove_edge_id: Optional[str],
 @main.command()
 @click.argument("content")
 @click.option("--source", default="cli", help="Source identifier")
+@click.option("--speaker", type=click.Choice(["user", "assistant"]), default=None,
+              help="Who said it: you (user), or a model. Left out, it is unknown.")
 @click.option("--db", default=None, help="Database path")
-def ingest(content: str, source: str, db: Optional[str]):
+def ingest(content: str, source: str, speaker: Optional[str], db: Optional[str]):
     """Manually ingest content into Revien."""
     from revien.graph.store import GraphStore
     from revien.ingestion.pipeline import IngestionInput, IngestionPipeline
+    from revien.ingestion.spoken import said_by
 
     config = _load_config()
     db_path = db or config.get("db_path", _default_db_path())
@@ -800,7 +803,7 @@ def ingest(content: str, source: str, db: Optional[str]):
         # Manual capture: when it was said is now, and that is what we stamp.
         result = pipeline.ingest(IngestionInput(
             source_id=source,
-            content=content,
+            content=said_by(speaker, content),
             timestamp=datetime.now(timezone.utc),
             timestamp_source="capture",
         ))

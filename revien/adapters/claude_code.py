@@ -9,7 +9,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from revien.ingestion.spoken import ASSISTANT, USER, compose
+
 from .base import RevienAdapter, parse_message_timestamp
+
+# Claude Code records these as the user's messages, and nobody typed them:
+# what a command printed, and its notices about commands and tasks.
+_NOT_TYPED = ("<command-", "<local-command-", "<bash-stdout", "<bash-stderr",
+              "<task-notification", "[Request interrupted")
 
 
 # Common locations for Claude Code session logs
@@ -186,16 +193,18 @@ class ClaudeCodeAdapter(RevienAdapter):
                     before = len(messages)
                     # Only include conversational messages
                     if msg_type in ("human", "user"):
-                        messages.append(f"User: {content}")
+                        messages.append(("User: ", content, None if (
+                            obj.get("isCompactSummary")
+                            or content.startswith(_NOT_TYPED)) else USER))
                     elif msg_type in ("assistant", "ai"):
-                        messages.append(f"Assistant: {content}")
+                        messages.append(("Assistant: ", content, ASSISTANT))
                     elif msg_type == "text" and content:
                         # Some formats use "text" type with role field
                         role = obj.get("role", "")
                         if role in ("human", "user"):
-                            messages.append(f"User: {content}")
+                            messages.append(("User: ", content, USER))
                         elif role in ("assistant", "ai"):
-                            messages.append(f"Assistant: {content}")
+                            messages.append(("Assistant: ", content, ASSISTANT))
 
                     if len(messages) > before:
                         ts = parse_message_timestamp(obj.get("timestamp"))
@@ -205,7 +214,7 @@ class ClaudeCodeAdapter(RevienAdapter):
         except Exception:
             return None, None
 
-        return ("\n".join(messages) if messages else None), (
+        return (compose(messages) if messages else None), (
             min(stamps) if stamps else None)
 
     def _extract_content(self, obj: Dict) -> Optional[str]:

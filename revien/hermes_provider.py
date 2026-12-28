@@ -105,6 +105,7 @@ except ImportError:  # pragma: no cover - exercised only without the SDK
 from revien.dates import DATE_NOTE, said_date
 from revien.graph.store import GraphStore
 from revien.ingestion.pipeline import IngestionInput, IngestionPipeline
+from revien.ingestion.spoken import ASSISTANT, USER, compose, said_by
 from revien.retrieval.engine import RetrievalEngine
 from revien.semantic.index import SemanticIndex
 from revien.extensions import recall_metadata_field
@@ -526,7 +527,9 @@ class RevienMemoryProvider(MemoryProvider if HERMES_AVAILABLE else _MissingHerme
         result = self._pipeline.ingest(
             IngestionInput(
                 source_id=_HERMES_SOURCE_ID,
-                content=content,
+                # The model that called this tool wrote the note, whoever it
+                # is about.
+                content=said_by(ASSISTANT, content),
                 content_type="note",
                 timestamp=datetime.now(timezone.utc),
                 timestamp_source="capture",
@@ -692,12 +695,12 @@ class RevienMemoryProvider(MemoryProvider if HERMES_AVAILABLE else _MissingHerme
         Matches the adapter transcript convention (claude_code / codex) so the
         rule-based extractor sees the shape it already handles.
         """
-        parts: List[str] = []
+        parts: List[tuple] = []
         if user_content and user_content.strip():
-            parts.append(f"User: {user_content.strip()}")
+            parts.append(("User: ", user_content.strip(), USER))
         if assistant_content and assistant_content.strip():
-            parts.append(f"Assistant: {assistant_content.strip()}")
-        return "\n".join(parts)
+            parts.append(("Assistant: ", assistant_content.strip(), ASSISTANT))
+        return compose(parts)
 
     @staticmethod
     def _format_context(response: Any) -> str:

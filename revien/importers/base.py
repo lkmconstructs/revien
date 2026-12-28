@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from revien.ingestion.pipeline import (
     IngestionInput, IngestionPipeline, _ingest_deny_set, claim_has_ended)
+from revien.ingestion.spoken import ASSISTANT, USER, compose
 
 # Case-insensitive match for the member we're looking for inside a zip,
 # at any depth (ChatGPT/Claude exports sometimes nest it one folder in).
@@ -204,19 +205,14 @@ def render_turns(messages: List[Tuple[str, str]]) -> str:
     that follows prior content; consecutive same-role messages (a user
     edit followed by another user message with no assistant reply
     between them, or multi-part assistant output) stay in the current
-    turn. Turns are joined by a blank line."""
-    blocks: List[List[str]] = []
-    current: List[str] = []
+    turn. Turns are joined by a blank line. The text carries who said
+    each message (revien/ingestion/spoken.py)."""
+    pieces: List[tuple] = []
     for role, text in messages:
-        line = f"{'User' if role == 'user' else 'Assistant'}: {text}"
-        if role == "user" and current:
-            blocks.append(current)
-            current = [line]
-        else:
-            current.append(line)
-    if current:
-        blocks.append(current)
-    return "\n\n".join("\n".join(block) for block in blocks)
+        turn = "\n" if role == "user" and pieces else ""
+        pieces.append((turn + ("User: " if role == "user" else "Assistant: "),
+                       text, USER if role == "user" else ASSISTANT))
+    return compose(pieces)
 
 
 @dataclass

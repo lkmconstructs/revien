@@ -264,6 +264,7 @@ def _build_server(engine: Any, pipeline: Any) -> "FastMCP":
         Returns the created context node id and node/edge counts.
         """
         from revien.ingestion.pipeline import IngestionInput
+        from revien.ingestion.spoken import ASSISTANT, said_by
 
         # Shared validation core — same rules as POST /v1/ingest (no
         # timestamp parameter on this face, so none is validated).
@@ -273,7 +274,9 @@ def _build_server(engine: Any, pipeline: Any) -> "FastMCP":
         result = pipeline.ingest(
             IngestionInput(
                 source_id=source_id,
-                content=content,
+                # The model that called this tool wrote the note, whoever it
+                # is about: it never counts as the person speaking.
+                content=said_by(ASSISTANT, content),
                 content_type=content_type,
                 # No timestamp parameter on this face: the store call IS the
                 # moment it was said, so stamp it (labelled capture).

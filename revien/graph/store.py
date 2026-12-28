@@ -18,6 +18,7 @@ from revien import extensions as _extensions
 
 from .forget_store import ForgetStoreMixin
 from .origin import derive_origin, derive_recorded_at_source
+from .spoken_store import SpokenStoreMixin
 from .schema import (
     LABEL_CUT_KEY, Edge, EdgeType, Graph, Modality, Node, NodeType, SourceType,
     TemporalGranularity,
@@ -60,7 +61,7 @@ def _locked(method):
     return wrapper
 
 
-class GraphStore(ForgetStoreMixin):
+class GraphStore(ForgetStoreMixin, SpokenStoreMixin):
     """SQLite-backed graph store. Thread-safe: one shared connection
     (check_same_thread=False) serialized by a reentrant lock."""
 
@@ -343,6 +344,8 @@ class GraphStore(ForgetStoreMixin):
         self._migrate_add_forget_layer(conn)
         # Exact lane indexes (user_version 7): label lookup + event-time range.
         self._migrate_add_exact_lane_indexes(conn)
+        # Who said what. New tables only; see graph/spoken_store.py.
+        self._ensure_said_table(conn)
 
     _EXACT_LANE_INDEXES = (
         ("idx_nodes_label_lower", "nodes(lower(label))"),
@@ -2491,10 +2494,14 @@ class GraphStore(ForgetStoreMixin):
 
             # Mutation + audit in ONE commit; audit failure rolls the UPDATE back.
             if True:                       # (one block with the guard above)
+                moved = self.moved_quotes(
+                    conn, node_id, existing.content,
+                    updates.get("content", existing.content))
                 conn.execute(
                     f"UPDATE nodes SET {', '.join(set_clauses)} WHERE node_id = ?",
                     values,
                 )
+                self.place_quotes(conn, moved)
                 updated = self.get_node(node_id)
                 if updated is not None and (
                     updated.label != existing.label

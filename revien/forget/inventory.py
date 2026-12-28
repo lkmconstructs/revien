@@ -62,6 +62,8 @@ EXCLUDED: Dict[Tuple[str, str], str] = {
     ("recall_receipts", "node_ids"): "a list of node ids",
     ("recall_receipts", "issued_at"): _TIME, ("recall_receipts", "expires_at"): _TIME,
     ("recall_receipts", "status"): _ENUM, ("recall_receipts", "closed_at"): _TIME,
+    ("said", "claim_id"): _ID, ("said", "context_id"): _ID,
+    ("said", "speaker"): _ENUM,
     ("store_meta", "key"): "a setting name chosen by the code",
     ("supersession_candidates", "existing_node_id"): _ID,
     ("supersession_candidates", "new_node_id"): _ID,

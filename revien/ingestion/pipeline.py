@@ -107,7 +107,8 @@ def _fence_enabled_by_env() -> bool:
     )
 from .extractor import ExtractionResult, RuleBasedExtractor
 from .extractor_llm import TextExtractor, build_extractor
-from .fence import fence_content
+from .fence import _NEWLINE_RUNS, fence_content
+from .spoken import Stretch, Transcript, carry, checked, locate
 from .dedup import Deduplicator
 from .temporal import resolve_event_time
 from .supersession_ingest import ClaimGovernor, build_governor
@@ -216,8 +217,19 @@ class IngestionInput:
     # live after the source has ended its fact. Claims an earlier ingest of
     # the same unit extracted are retired. Needs an ingest_key.
     text_only: bool = False
+    # Who said which stretch of the content: [(start, end, speaker)], speaker
+    # "user" or "assistant" (revien/ingestion/spoken.py). What is not covered
+    # is unknown, and stays unknown. A content put together with
+    # spoken.compose() or spoken.said_by() brings its own.
+    spoken: Optional[List[Stretch]] = None
 
     def __post_init__(self):
+        if self.spoken is not None:
+            self.spoken = checked(self.content, self.spoken)
+        elif isinstance(self.content, Transcript):
+            self.spoken = self.content.spoken
+        self.spoken = self.spoken or []
+        self.content = str(self.content)
         if self.timestamp_source not in TIMESTAMP_SOURCES:
             raise ValueError(
                 f"timestamp_source must be one of {TIMESTAMP_SOURCES}, "
@@ -412,6 +424,18 @@ class IngestionPipeline:
     #: Metadata key of the node that holds a unit's one claim
     #: (IngestionInput.is_claim); its value is the unit's ingest key.
     CLAIM_KEY = "claim_of"
+
+    #: Mark on a context node whose speakers were read with its text. A unit
+    #: stored before they were is read once more when its source is.
+    SPOKEN_KEY = "speakers_read"
+
+    @staticmethod
+    def _said_in(input_data: IngestionInput, node: Node) -> List[Stretch]:
+        """Where in this input each speaker said the claim ``node``, before
+        dedup swaps it for one with another unit's wording."""
+        if node.node_type in (NodeType.CONTEXT, NodeType.ENTITY, NodeType.TOPIC):
+            return []  # a name or a topic is not something anyone claims
+        return locate(input_data.content, input_data.spoken, node.content)
 
     def _claim_node(self, input_data: IngestionInput,
                     extraction: ExtractionResult) -> Optional[Node]:
@@ -622,6 +646,9 @@ class IngestionPipeline:
                     f"spans={fenced.stripped_spans} chars={fenced.stripped_chars} "
                     f"markers={fenced.markers}"
                 )
+            input_data.spoken = carry(
+                input_data.content, input_data.spoken, fenced.content,
+                lambda s: _NEWLINE_RUNS.sub("\n\n", fence_content(s).content))
             input_data.content = fenced.content
             # Only short-circuit when FENCING is what emptied the content —
             # content that arrived already empty/whitespace-only is a
@@ -656,7 +683,10 @@ class IngestionPipeline:
         # sentences that were forgotten from it stay out (same keyed
         # fingerprint). Mutates the content like the fence does, so the
         # ingest hash and the extraction both see what will be stored.
+        _said_text = input_data.content
         if not input_data.override_suppression:
+            def _leave_out(s):
+                return _gate.strip_forgotten(self.store, unit, s)[0]
             input_data.content, _left_out = _gate.strip_forgotten(
                 self.store, unit, input_data.content)
             if _left_out and not input_data.content.strip():
@@ -665,8 +695,12 @@ class IngestionPipeline:
                     "everything in it was forgotten"), fenced_spans)
         else:
             # an override lifts a unit's suppression, never a named secret
+            def _leave_out(s):
+                return _gate.strip_literals(self.store, s)[0]
             input_data.content, _ = _gate.strip_literals(
                 self.store, input_data.content)
+        input_data.spoken = carry(
+            _said_text, input_data.spoken, input_data.content, _leave_out)
 
         # 0b. Stable ingestion key (repair leg R3). With a key, look for the
         #     context node a previous ingest of this same unit stamped:
@@ -702,7 +736,11 @@ class IngestionPipeline:
                     prior_hash = hashlib.sha256(
                         existing_ctx.content.encode("utf-8")
                     ).hexdigest()
-                if prior_hash == content_hash:
+                # The same text, but stored before its speakers were known (or
+                # by a caller that did not say): read it once more, for them.
+                unheard = bool(input_data.spoken) and not (
+                    existing_ctx.metadata or {}).get(self.SPOKEN_KEY)
+                if prior_hash == content_hash and not unheard:
                     if adopted:
                         # Same bytes, but stamp the key so every future
                         # ingest of this unit finds it directly.
@@ -787,6 +825,7 @@ class IngestionPipeline:
                         **(node.metadata or {}),
                         "ingest_key": ingest_key,
                         "ingest_content_hash": content_hash,
+                        **({self.SPOKEN_KEY: True} if input_data.spoken else {}),
                     }
             # Curated provenance: human-curated content is ground truth —
             # full confidence, and the `curated` metadata flag is what the
@@ -833,6 +872,7 @@ class IngestionPipeline:
 
             for candidate_node in extraction.nodes:
                 old_id = candidate_node.node_id
+                said = self._said_in(input_data, candidate_node)
                 # allow_semantic tracks defer_embed: semantic dedup embeds the
                 # candidate inline, and the capture path's whole contract is
                 # "no model inference before the 200".
@@ -844,6 +884,9 @@ class IngestionPipeline:
                         unit_id=unit.owner,
                     )
                 id_map[old_id] = actual_node.node_id
+                if said and ctx_id in id_map:
+                    self.store.record_said(
+                        actual_node.node_id, id_map[ctx_id], said)
                 if is_new:
                     nodes_created += 1
                     self._register_entity(actual_node)
@@ -1188,6 +1231,7 @@ class IngestionPipeline:
                     **(existing_ctx.metadata or {}),
                     "ingest_key": ingest_key,
                     "ingest_content_hash": content_hash,
+                    **({self.SPOKEN_KEY: True} if input_data.spoken else {}),
                 },
                 **event_updates,
             }
@@ -1237,6 +1281,7 @@ class IngestionPipeline:
                         **(candidate_node.metadata or {}), "curated": True,
                     }
                 old_id = candidate_node.node_id
+                said = self._said_in(input_data, candidate_node)
                 # allow_semantic=False here is a TRANSACTION constraint, not a
                 # capture-path one: this loop runs inside store.transaction()
                 # (no savepoints — only the outermost commit is real), and
@@ -1252,6 +1297,8 @@ class IngestionPipeline:
                         candidate_node, allow_semantic=False, unit_id=unit.owner,
                     )
                 id_map[old_id] = actual_node.node_id
+                if said:
+                    self.store.record_said(actual_node.node_id, ctx_id, said)
                 if is_new:
                     nodes_created += 1
                     self._register_entity(actual_node)

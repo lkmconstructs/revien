@@ -971,11 +971,13 @@ class ForgetEngine(WordingForget):
         if keep_node and not new_content.strip():
             # the node was only the cut sentence: it stays, as a marker
             new_content = "[removed]"
+        moved = self.store.moved_quotes(conn, node_id, content, new_content)
         conn.execute(
             "UPDATE nodes SET label = ?, content = ?, event_time_text = ?, "
             "source_context = ?, metadata = ? WHERE node_id = ?",
             (new_label[:200], new_content, new_ett, new_sctx,
              json.dumps(meta), node_id))
+        self.store.place_quotes(conn, moved)
         self.store._enqueue_embed_stmt(conn, node_id)
         return {"cuts": cuts, "changed": True, "replaced_label": replaced_label}
 

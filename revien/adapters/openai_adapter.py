@@ -25,6 +25,7 @@ from revien.graph.schema import Edge, EdgeType, Node, NodeType
 from revien.graph.units import item_unit
 from revien.graph.store import GraphStore
 from revien.ingestion.pipeline import IngestionInput, IngestionPipeline
+from revien.ingestion.spoken import speaker_of
 
 logger = logging.getLogger(__name__)
 
@@ -442,6 +443,12 @@ class OpenAIAdapter:
                 session_key=conv_id,
             )
             self.store.add_node(msg_node, owner=owner)
+            speaker = speaker_of(author_role)
+            if speaker is not None and content_parts:
+                # The node is the message: its own record of what was said.
+                self.store.record_said(
+                    msg_node.node_id, msg_node.node_id,
+                    [(0, len(msg_node.content), speaker)])
             node_map[node_id] = msg_node
             message_count += 1
 
