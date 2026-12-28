@@ -167,3 +167,23 @@ class ObservationStoreMixin:
                     f"AND n.invalidated_at IS NULL AND ({has})",
                     [*chunk, *words]))
         return found
+
+    @_locked
+    def disputed_with(self, claim_ids: Iterable[str]) -> Set[str]:
+        """The claims that a live conflict edge, or a pair waiting for a
+        person's decision, sets against any of these."""
+        ids, found = list(claim_ids), set()
+        conn = self._get_conn()
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            marks = ",".join("?" * len(chunk))
+            for a, b in (("source", "target"), ("target", "source")):
+                found.update(r[0] for r in conn.execute(
+                    f"SELECT {b}_node_id FROM edges WHERE {a}_node_id IN ({marks}) "
+                    "AND edge_type IN ('conflicts_with','contradicts') "
+                    "AND invalidated_at IS NULL", chunk))
+            for a, b in (("existing", "new"), ("new", "existing")):
+                found.update(r[0] for r in conn.execute(
+                    f"SELECT {b}_node_id FROM supersession_candidates "
+                    f"WHERE {a}_node_id IN ({marks}) AND resolved_at IS NULL", chunk))
+        return found - set(ids)

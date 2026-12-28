@@ -1078,7 +1078,7 @@ class RetrievalEngine:
         if facts_only:
             scored_results = CurrentFacts(
                 self.store, rules.assistant_names, rules.person_names,
-            ).pick(scored_results, top_n, source_filter)
+            ).pick(scored_results, top_n, source_filter, excluded_types)
         elif include_observations and as_of is None and not include_invalidated:
             scored_results = self._with_observations(
                 scored_results, top_n, source_filter)

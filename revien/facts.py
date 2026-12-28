@@ -85,7 +85,15 @@ class CurrentFacts:
         return meaning(text)
 
     def _candidates(self, ids: Iterable[str]) -> Dict[str, Node]:
-        """The claims asked about, and every live claim about the same thing."""
+        """The claims asked about, every live claim about the same thing, and
+        what is on record as disagreeing with any of them, whatever its words."""
+        ids = set(ids)
+        claims = self._about(ids | self.store.disputed_with(ids))
+        claims.update({i: n for i, n in self.store.get_nodes_bulk(
+            self.store.disputed_with(claims)).items() if n})
+        return claims
+
+    def _about(self, ids: Iterable[str]) -> Dict[str, Node]:
         claims = {i: n for i, n in self.store.get_nodes_bulk(ids).items() if n}
         about = [q.means for q in self._quotes(claims)]
         things = {m.thing for m in about if m.thing}
@@ -249,9 +257,13 @@ class CurrentFacts:
         return claim.content if same else q.text
 
     def pick(self, ranked: List, top_n: int,
-             runtimes: Optional[List[str]] = None) -> List:
+             runtimes: Optional[List[str]] = None,
+             without: Iterable[str] = ()) -> List:
         """The first ``top_n`` current facts of ``ranked`` results, best
-        first. Only the words, the date and the origin of each are passed on."""
+        first. Only the words, the date and the origin of each are passed on.
+        ``without``: node types the caller left out, which a claim that takes
+        another's place has to respect as well."""
+        without = set(without)
         ranked = [r for r in ranked if r.node_type not in _LEFT_OUT]
         out: List = []
         seen: Set[str] = set()
@@ -273,6 +285,8 @@ class CurrentFacts:
                     continue
                 q = self._current(r.node_id, by_claim, standing, runtimes)
                 if q is None:
+                    continue
+                if claims[q.claim_id].node_type.value in without:
                     continue
                 text = self._text(q, claims[q.claim_id])
                 key = " ".join(text.lower().split()).rstrip(".!")

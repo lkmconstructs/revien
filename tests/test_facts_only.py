@@ -96,6 +96,49 @@ class TestWhatComesBack:
         m.store.add_edge(Edge(edge_type=EdgeType.CONFLICTS_WITH, source_node_id=a, target_node_id=b))
         assert m.told == []
 
+    @pytest.mark.parametrize("how", ["edge", "candidate"])
+    def test_a_recorded_dispute_needs_no_word_in_common(self, m, how):
+        a, b = m.note("The dark roast is in the red tin."), m.note("Everything went into the blue jar.")
+        if how == "edge":
+            m.store.add_edge(Edge(edge_type=EdgeType.CONTRADICTS, source_node_id=b, target_node_id=a))
+        else:
+            m.store.add_candidate(a, b, "candidate", "why", "trace")
+        assert m.told == []
+        quotes, standing = CurrentFacts(m.store).weigh([a])
+        assert [standing[id(q)].status for q in quotes if q.claim_id == a] == ["unsettled"]
+        m.store.delete_node(b)
+        assert m.told == ["The dark roast is in the red tin."]
+
+    def test_a_dispute_about_what_would_take_its_place(self, m):
+        m.say(DARK), m.say(NOT_ANY_MORE), m.say("I prefer the blue jar for everything.")
+        old, new = m.claims("love")[0], m.claims("longer")[0]
+        m.store.add_edge(Edge(edge_type=EdgeType.CONFLICTS_WITH,
+                              source_node_id=m.claims("jar")[0].node_id,
+                              target_node_id=new.node_id))
+        quotes, standing = CurrentFacts(m.store).weigh([old.node_id])
+        assert {standing[id(q)].status for q in quotes if q.claim_id == new.node_id} == {"unsettled"}
+
+    def test_a_dispute_with_something_that_is_over_is_none(self, m):
+        a = m.note("The dark roast is in the red tin.")
+        m.say("I prefer the old blue jar.")
+        m.store.add_edge(Edge(edge_type=EdgeType.CONFLICTS_WITH, source_node_id=a,
+                              target_node_id=m.claims("jar")[0].node_id))
+        assert "The dark roast is in the red tin." not in m.told
+        m.say("I no longer like the old blue jar.")
+        assert "The dark roast is in the red tin." in m.told
+        quotes, standing = CurrentFacts(m.store).weigh([a])
+        assert [standing[id(q)].status for q in quotes if q.claim_id == a] == ["current"]
+
+    def test_a_left_out_type_stays_out_of_what_takes_its_place(self, m):
+        m.say(DARK)
+        m.store.add_node(Node(node_type=NodeType.FACT, label=NOT_ANY_MORE, content=NOT_ANY_MORE,
+                              recorded_at=DAY0 + timedelta(days=9),
+                              metadata={"recorded_at_source": "capture"}))
+        m.store._get_conn().execute("DELETE FROM said")
+        assert m.told == [NOT_ANY_MORE]
+        assert [r.content for r in m.recall(exclude_node_types=["fact"])
+                if r.node_type != "entity"] == []
+
     def test_a_pair_that_waits_for_a_person_to_decide(self, m):
         a, b = m.note("The dark roast is in the red tin."), m.note("Dark roast went into the blue jar.")
         cid = m.store.add_candidate(a, b, "candidate", "why", "trace")
