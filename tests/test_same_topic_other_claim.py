@@ -175,7 +175,16 @@ def claim(label, content="", kind=NodeType.PREFERENCE):
     (("dark roast", "The user likes dark roast."),
      ("dark roast", "The user dislikes dark roast."), False),
     (("coffee", "The user drinks it daily."), ("coffee", "The user never touches it."), False),
+    # the no can stand after the topic
+    (("dark roast", "I like dark roast."),
+     ("dark roasts", "Dark roasts are not to my taste."), False),
+    (("dark roast", "The user likes dark roast."),
+     ("dark roast", "Dark roast is something the user dislikes."), False),
+    (("dark roast", "The user likes dark roast."),
+     ("dark roast", "Dark roast, which the user hates."), False),
     # what follows the claim is detail
+    (("lives in Oslo", "The user lives in Oslo but doesn't own a coat."),
+     ("lives in Oslo", "The user lives in Oslo."), True),
     (("lives in Oslo", "The user lives in Oslo, and does not mind the winters."),
      ("lives in Oslo", "The user lives in Oslo."), True),
     (("dark roast", "Not a morning person. Likes dark roast."),

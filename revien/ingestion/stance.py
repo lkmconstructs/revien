@@ -45,6 +45,10 @@ _FOND = re.compile(
     r"\b(?:lov(?:e|es|ed|ing)|lik(?:e|es|ed|ing)|enjoy(?:s|ed|ing)?"
     r"|prefer(?:s|red)?|adore[sd]?|always)\b", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.!?;]\s|\n")
+#: Where the clause around a label stops. ", which the user hates" is still it.
+_CLAUSE_END = re.compile(
+    r"[.!?;](?:\s|$)|\n|,(?!\s*(?:which|that|who|something)\b)"
+    r"|\s(?:and|but|because|although|though|while)\s", re.IGNORECASE)
 
 
 def _plain(text: str) -> str:
@@ -59,9 +63,10 @@ def negatives(text: str) -> int:
 
 def statement(label: str, content: str) -> str:
     """The words that make the claim: the sentence of ``content`` that holds
-    the label, up to the label's end. What a model wrote after it ("..., but
-    not in the evening") is detail. Where the content does not hold the label,
-    the label if it points somewhere by itself, else the content."""
+    the label, up to the end of the label's own clause ("dark roast is not to
+    my taste" says it after the topic). What a model wrote after that ("...,
+    but not in the evening") is detail. Where the content does not hold the
+    label, the label if it points somewhere by itself, else the content."""
     label, content = _plain(label), _plain(content)
     at = content.lower().find(label.lower()) if label else -1
     if at < 0:
@@ -69,7 +74,8 @@ def statement(label: str, content: str) -> str:
     start = 0
     for end in _SENTENCE_END.finditer(content, 0, at):
         start = end.end()
-    return content[start:at + len(label)]
+    end = _CLAUSE_END.search(content, at + len(label))
+    return content[start:end.start() if end else len(content)]
 
 
 # ── about whom, or what ───────────────────────────────────────────────────
@@ -87,8 +93,8 @@ _THING = re.compile(
 
 
 def _about(said: str, label: str) -> Optional[str]:
-    lead = said[:len(said) - len(label)] if said.lower().endswith(
-        _plain(label).lower()) else said
+    at = said.lower().find(_plain(label).lower())
+    lead = said if at < 0 else said[:at]
     thing = _THING.search(lead)
     if thing:
         return thing.group(1).lower()
