@@ -1332,12 +1332,16 @@ class RetrievalEngine:
                 continue  # Skip the query's own context node
 
             # Try exact match first
-            existing = self.ops.find_node_by_label(
+            existing = self.ops.find_nodes_by_label(
                 candidate.label, node_type=candidate.node_type,
                 origin_runtime=source_filter,
             )
             if existing:
-                anchor_ids.append(existing.node_id)
+                # Two live claims can share a label and say opposite things
+                # of it: both are the answer, not only the newer.
+                anchor_ids.append(existing[0].node_id)
+                anchor_ids.extend(
+                    n.node_id for n in existing[1:] if n.invalidated_at is None)
                 continue
 
             # Try fuzzy match

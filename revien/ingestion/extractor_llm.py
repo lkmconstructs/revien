@@ -39,6 +39,7 @@ from typing import Optional, Protocol, runtime_checkable
 
 from revien.graph.schema import Edge, EdgeType, Node, NodeType, SourceType
 from .extractor import ExtractionResult, RuleBasedExtractor
+from .stance import CLAIM_TYPES, way
 
 
 # ── Config ────────────────────────────────────────────────
@@ -399,7 +400,9 @@ class LLMExtractor:
                 continue
             if not label or len(label) < 2:
                 continue
-            key_l = label.lower()
+            # The same topic twice is one claim only if both say the same of it.
+            key_l = (label.lower(), way(label, body or label)
+                     if node_type in CLAIM_TYPES else None)
             if key_l in seen:
                 continue
             seen.add(key_l)

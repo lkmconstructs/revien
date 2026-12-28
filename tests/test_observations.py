@@ -460,12 +460,13 @@ class TestRecall:
         """Dedup keeps one claim for these, worded as the first was. That is
         what plain recall shows, so that is not what there is no room for."""
         m.say(DARK), m.say(DARK)
-        for k in ("smoky", "Kenyan", "nutty", "fruity", "burnt", "mellow", "rich"):
-            m.say(f"I really do love a good, properly {k} dark roast.")
+        for how in ("really do love", "love", "truly love", "do love", "like",
+                    "really like", "enjoy"):
+            m.say(f"I {how} a good, properly smoky dark roast.")
         m.observe()
         o, = [r.observation for r in self.ask(m, include_observations=True)
               if r.observation]
-        assert len(m.claims()) == 2 and "smoky" in o.text()
+        assert len(m.claims()) == 2 and "really do love" in o.text()
 
     def test_a_dismissed_one_is_not_recalled(self, full):
         oid, = full.observe().formed
@@ -587,7 +588,7 @@ class TestForgettingACorrection:
 
     def test_the_older_ones_go_with_it_when_asked(self, changed):
         done = changed.ops.forget_node(changed.change, with_older=True)
-        assert done["status"] == "forgotten" and len(done["older_forgotten"]) == 1
+        assert done["status"] == "forgotten" and len(done["older_forgotten"]) == 2
         assert "leads_again" not in done and changed.seen() == []
         assert "dark roast" not in "\n".join(changed.store._get_conn().iterdump())
 
@@ -630,7 +631,7 @@ class TestForgettingACorrection:
         assert out.index("would lead again") < out.index("Forget those too?") \
             < out.index("Forget this?") and "Nothing was changed" in out
         assert changed.claims("no longer")
-        assert "forgot 1 older claim" in run(input="y\ny\n").output
+        assert "forgot 2 older claim" in run(input="y\ny\n").output
         assert not changed.claims("dark roast")
 
     def test_rest(self, changed, tmp_path):

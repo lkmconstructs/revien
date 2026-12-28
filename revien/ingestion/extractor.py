@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import List, Tuple
 
 from revien.graph.schema import Edge, EdgeType, Node, NodeType, SourceType
+from revien.ingestion.stance import way
 
 
 @dataclass
@@ -52,6 +53,22 @@ DISLIKE_PATTERNS = [
     r"|used to (?:like|love|enjoy|prefer|use|drink|eat|hate|dislike)) .{5,200}?(?:\.|$)",
     r"\b(?:I|we) (?:don['’]?t|do not) \w+ .{2,190}? any ?more\b",
 ]
+
+# What stands right before a match and turns it round: "I didn't | like dark
+# roast", "we stopped | using Redis". The patterns start at the verb, so
+# without this the claim is stored as its opposite. "Not only" and "not just"
+# turn nothing round and are not matched.
+NEGATED_BEFORE = re.compile(
+    r"(?:\b(?:(?:do|does|did|is|are|was|were|am|has|have|had|would|will|could|can|should) not"
+    r"|cannot|never|no longer|(?<!why )not|hardly|rarely|seldom|avoid|stop|stopped|quit|gave up|without"
+    r"|against|instead of|rather than)|\b[a-z]+n['\u2019]t)"
+    r"[ \t]+(?:(?:really|even|actually|ever|always|particularly|quite|much|usually|yet)[ \t]+)*"
+    r"(?:think[ \t]+(?:that[ \t]+)?(?:(?:I|we)[ \t]+)?)?"
+    r"(?:(?:\w+[ \t]+)?to[ \t]+)?$", re.IGNORECASE)
+# Where the clause that holds it starts.
+CLAUSE_START = re.compile(
+    r"(?:[.!?;,:]|\s-)[ \t]+(?:(?:and|but|so|because)[ \t]+)?|\n"
+    r"|[ \t](?:and|but|so|because)[ \t]+", re.IGNORECASE)
 
 # Action markers — commitments to future work (DECISION's forward-looking
 # sibling). Deliberately conservative: bare futures ("it will rain") and
@@ -261,6 +278,36 @@ class RuleBasedExtractor:
 
     # ── Extraction Methods ────────────────────────────────
 
+    @staticmethod
+    def _said(content: str, match: "re.Match") -> str:
+        """The words of a match, with the start of its clause when what
+        stands there turns it round."""
+        before = content[max(0, match.start() - 120):match.start()]
+        negated = NEGATED_BEFORE.search(before)
+        if not negated:
+            return match.group(0).strip()
+        # Back to the clause's start, unless that is out of reach.
+        start = None if match.start() > 120 else 0
+        for end in CLAUSE_START.finditer(before, 0, negated.start()):
+            start = end.end()
+        if start is None:
+            start = negated.start()
+        return (before[start:] + match.group(0)).strip()
+
+    @staticmethod
+    def _is_first(seen: dict, label: str, text: str, match: "re.Match") -> bool:
+        """False for a claim this text already gave: the same said of the same
+        topic, or the same words read by a second pattern. Notes it in
+        ``seen``."""
+        said = way(label, text)
+        earlier = seen.setdefault(label.lower(), [])
+        if any(said == other or said[0] == other[0]
+               and match.start() < end and start < match.end()
+               for other, start, end in earlier):
+            return False
+        earlier.append((said, *match.span()))
+        return True
+
     def _extract_entities(self, content: str, source_id: str, now: datetime) -> List[Node]:
         entities = {}  # label_lower -> Node
 
@@ -323,14 +370,13 @@ class RuleBasedExtractor:
 
     def _extract_decisions(self, content: str, source_id: str, now: datetime) -> List[Node]:
         decisions = []
-        seen = set()
+        seen = {}
         for pattern in self._decision_re:
             for match in pattern.finditer(content):
-                text = match.group(0).strip()
+                text = self._said(content, match)
                 captured = match.group(1).strip() if match.lastindex else text
                 label = captured[:200]
-                if label.lower() not in seen and len(label) > 10:
-                    seen.add(label.lower())
+                if len(label) > 10 and self._is_first(seen, label, text, match):
                     decisions.append(Node(
                         node_type=NodeType.DECISION,
                         label=label,
@@ -343,14 +389,13 @@ class RuleBasedExtractor:
 
     def _extract_actions(self, content: str, source_id: str, now: datetime) -> List[Node]:
         actions = []
-        seen = set()
+        seen = {}
         for pattern in self._action_re:
             for match in pattern.finditer(content):
-                text = match.group(0).strip()
+                text = self._said(content, match)
                 captured = match.group(1).strip() if match.lastindex else text
                 label = captured[:200]
-                if label.lower() not in seen and len(label) > 5:
-                    seen.add(label.lower())
+                if len(label) > 5 and self._is_first(seen, label, text, match):
                     actions.append(Node(
                         node_type=NodeType.ACTION,
                         label=label,
@@ -363,16 +408,15 @@ class RuleBasedExtractor:
 
     def _extract_facts(self, content: str, source_id: str, now: datetime) -> List[Node]:
         facts = []
-        seen = set()
+        seen = {}
         for pattern in self._fact_re:
             for match in pattern.finditer(content):
-                text = match.group(0).strip()
+                text = self._said(content, match)
                 # Use largest captured group
                 groups = [g for g in match.groups() if g]
                 captured = max(groups, key=len) if groups else text
                 label = captured.strip()[:200]
-                if label.lower() not in seen and len(label) > 5:
-                    seen.add(label.lower())
+                if len(label) > 5 and self._is_first(seen, label, text, match):
                     facts.append(Node(
                         node_type=NodeType.FACT,
                         label=label,
@@ -385,7 +429,7 @@ class RuleBasedExtractor:
 
     def _extract_preferences(self, content: str, source_id: str, now: datetime) -> List[Node]:
         preferences = []
-        seen = set()
+        seen = {}
         taken = []  # "I used to love tea" is not also "love tea"
         for pattern in self._dislike_re + self._preference_re:
             for match in pattern.finditer(content):
@@ -393,11 +437,10 @@ class RuleBasedExtractor:
                     continue
                 if pattern in self._dislike_re:
                     taken.append(match.span())
-                text = match.group(0).strip()
+                text = self._said(content, match)
                 captured = match.group(1).strip() if match.lastindex else text
                 label = captured[:200]
-                if label.lower() not in seen and len(label) > 5:
-                    seen.add(label.lower())
+                if len(label) > 5 and self._is_first(seen, label, text, match):
                     preferences.append(Node(
                         node_type=NodeType.PREFERENCE,
                         label=label,

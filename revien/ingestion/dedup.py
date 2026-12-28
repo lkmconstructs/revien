@@ -13,6 +13,7 @@ from revien.graph.schema import Edge, Node, NodeType
 from revien.graph.store import GraphStore
 from revien.graph.normalize import normalize_text
 from revien.graph.operations import GraphOperations
+from revien.ingestion import stance
 
 if TYPE_CHECKING:  # import for typing only — dedup must not require the layer
     from revien.semantic.index import SemanticIndex
@@ -25,10 +26,9 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
-# Cheap negation-marker detector for the contradiction guard. Catches the
-# explicit markers ("doesn't like X" vs "likes X"); affect antonyms
-# ("loves"/"hates") are out of scope here — those score far enough apart in
-# embedding space or land in supersession's lap, where contradictions belong.
+# Cheap negation-marker detector for nodes that are not claims, and for the
+# semantic layer, where the words differ anyway. Claims are compared by
+# revien/ingestion/stance.py.
 _NEGATION_RE = re.compile(
     r"\b(not|no|never|none|without|nothing|neither|nor)\b|n[o']t\b",
     re.IGNORECASE,
@@ -37,6 +37,15 @@ _NEGATION_RE = re.compile(
 
 def _has_negation(*texts: Optional[str]) -> bool:
     return any(_NEGATION_RE.search(t) for t in texts if t)
+
+
+def _says_the_same(a: Node, b: Node) -> bool:
+    """Two nodes with a matching label: is one a repeat of the other? For a
+    claim, only when it also says the same OF its topic ("I don't like dark
+    roast" is not one more mention of "I love dark roast")."""
+    if a.node_type not in stance.CLAIM_TYPES:
+        return True
+    return stance.way(a.label, a.content) == stance.way(b.label, b.content)
 
 
 # ── Merging into invalidated nodes ────────────────────────────────────────
@@ -307,11 +316,14 @@ class Deduplicator:
     def _find_exact_match(
         self, candidate: Node, unit_id: Optional[str] = None
     ) -> Optional[Tuple[Node, str]]:
-        """Find a node with the exact same (normalized) label and type,
-        chosen by _pick."""
-        return self._pick(self.ops.find_nodes_by_label(
-            candidate.label, node_type=candidate.node_type
-        ), unit_id)
+        """Find a node with the exact same (normalized) label and type that
+        says the same of it, chosen by _pick."""
+        return self._pick([
+            match for match in self.ops.find_nodes_by_label(
+                candidate.label, node_type=candidate.node_type)
+            if stance.same_script(match.label, candidate.label)
+            and _says_the_same(match, candidate)
+        ], unit_id)
 
     def _find_semantic_match(
         self, candidate: Node, unit_id: Optional[str] = None
@@ -351,9 +363,11 @@ class Deduplicator:
             node = self.store.get_node(node_id)
             if node is None or node.node_type != candidate.node_type:
                 continue
-            if self.negation_guard and _has_negation(
-                node.label, node.content
-            ) != candidate_negated:
+            if self.negation_guard and (
+                _has_negation(node.label, node.content) != candidate_negated
+                or stance.clash(node.content or node.label,
+                                candidate.content or candidate.label)
+            ):
                 continue
             qualifying.append(node)
             cosines[node.node_id] = cosine
@@ -366,15 +380,12 @@ class Deduplicator:
     def _find_fuzzy_match(
         self, candidate: Node, unit_id: Optional[str] = None
     ) -> Optional[Tuple[Node, str]]:
-        """Find a similar node using Levenshtein distance and ratio matching.
+        """Find a node whose label is the same words in another spelling.
 
-        Negation-parity guard: "likes present tense" vs
-        "does not like present tense" clears the 0.75 ratio floor — the edit
-        distance IS the negation — and merging them silently swallows a
-        contradiction that belongs to supersession. Same guard as the
-        semantic layer, but UNCONDITIONAL: this fixes a known corruption
-        class, not an experiment of its own (the P1 entity-anchor correction
-        set the precedent — regression fixes don't get flags).
+        The edit distance only finds the candidates. On its own it merged
+        "oat milk" into "soy milk", Friday into Monday and port 8081 into
+        8080, so the labels must also hold the same words
+        (stance.same_wording), and a claim must say the same of them.
         """
         matches = self.ops.find_nodes_by_label_fuzzy(
             candidate.label, max_distance=5, min_ratio=0.75
@@ -384,5 +395,8 @@ class Deduplicator:
         return self._pick([
             match for match in matches
             if match.node_type == candidate.node_type
-            and _has_negation(match.label, match.content) == candidate_negated
+            and stance.same_wording(match.label, candidate.label)
+            and (_says_the_same(match, candidate)
+                 if candidate.node_type in stance.CLAIM_TYPES else
+                 _has_negation(match.label, match.content) == candidate_negated)
         ], unit_id)

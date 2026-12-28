@@ -6,6 +6,7 @@ import pytest
 
 from revien.graph.schema import Node, NodeType
 from revien.graph.store import GraphStore
+from revien.ingestion import stance
 from tests.test_forget_wording import cc, forget_wording
 from tests.test_forget_wording_verify2 import fake_key, pieces_reported
 
@@ -34,7 +35,15 @@ def _decision(db):
         s.close()
 
 
-def test_T3_a_sentence_without_a_period_is_not_a_truncation_once_its_context_is_gone(db):
+@pytest.fixture
+def merges_near_labels(monkeypatch):
+    """Databases from before dedup compared the words of near-identical labels
+    hold records like these: B's longer decision is one more mention of A's."""
+    monkeypatch.setattr(stance, "same_wording", lambda a, b: True)
+
+
+def test_T3_a_sentence_without_a_period_is_not_a_truncation_once_its_context_is_gone(
+        db, merges_near_labels):
     cc(db, "A", f"User: We decided to {LABEL}")
     cc(db, "B", f"User: We decided to rotate the {KEY} today.")
     s = GraphStore(db_path=db)
@@ -80,7 +89,7 @@ def test_T5_a_record_whose_create_row_is_gone_is_not_cut(db):
     assert res["scope"] != "gone everywhere"
 
 
-def test_T6_a_context_that_is_kept_and_ends_without_a_period_stays_reported(db):
+def test_T6_a_context_that_is_kept_and_ends_without_a_period_stays_reported(db, merges_near_labels):
     cc(db, "A", f"User: We decided to {LABEL}")
     cc(db, "B", f"User: We decided to rotate the {KEY} today.")
     d = _decision(db)

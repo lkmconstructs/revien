@@ -729,16 +729,19 @@ class GraphOperations:
 
     def find_nodes_by_label(
         self, label: str, node_type: Optional[NodeType] = None,
+        origin_runtime: Optional[Union[str, List[str]]] = None,
     ) -> List[Node]:
         """Every node whose NORMALIZED label matches, newest first, live and
         invalidated alike. ``find_node_by_label`` returns only the first of
         these; dedup needs them all to prefer a live node over an archived
-        twin with the same label."""
+        twin with the same label, and recall to start from both sides of
+        "I love dark roast" and "I don't like dark roast"."""
         from revien.graph.normalize import normalize_label
         target = normalize_label(label)
         return [
             node for node in self.store.list_nodes(
-                node_type=node_type, limit=999999)
+                node_type=node_type, limit=999999,
+                origin_runtime=origin_runtime)
             if normalize_label(node.label) == target
         ]
 

@@ -5,6 +5,15 @@ All notable changes to Revien are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed: "I don't like dark roast" was filed under "I love dark roast"
+- **What was wrong.** A claim's label is often only its topic, and dedup compared labels. So "I don't like dark roast" became one more mention of "I love dark roast", "Never use semicolons" of "Always use semicolons", and the claim that came second was not kept (the stored conversation still had it). The guard against this covered near-identical labels, not identical ones.
+- **Some were turned round before that.** The extractor's patterns start at the verb: "I didn't like dark roast" was stored as "like dark roast", and "we stopped using Redis" as "using Redis". A match now takes the start of its clause along when what stands there turns it round.
+- **Neighbours merged too.** The near-identical match went by edit distance alone: oat milk into soy milk, "ship on Friday" into "ship on Monday", port 8081 into port 8080, Rust into Redis. Two labels now also have to be the same words, give or take an accent, a plural, an article, a greeting ("Hey Dana", "Wow Dana"), a doubled letter or two swapped ones. Labels in other scripts (Cyrillic, Japanese) all counted as equal; they no longer do.
+- **Repeats still merge:** "I like dark roasts", "I do not like dark roast" after "I don't like dark roast", "Avoid" after "Never use". A misspelling that is neither a doubled nor a swapped letter, and one more word ("working from home on Fridays"), now make a claim of their own.
+- **Also the same:** two sides of one topic in one text (both extractors), and the opt-in semantic layer, which kept "not" apart but not love and hate. Recall starts from every live claim with the label asked for, so both sides come back.
+- **Memories stored before this** stay as they are. A keyed source (a session, an import) that has grown and is read again gets the missing claim; a claim that was stored turned round stays beside the right one until it is forgotten or archived.
+- English word lists, no model: `revien/ingestion/stance.py`. Tests: `tests/test_same_topic_other_claim.py`.
+
 ### Added: a recall policy, `facts_only`
 - **What it is.** `revien recall-mode facts_only` makes every recall of a database answer with what is current and leave out how it came to be: no superseded statement, neither side of an open contradiction, no conflict marker, no original conversation, and no sentence that tells the assistant off or tells it how to behave. What replaced a superseded claim is returned in its place. Nothing is reworded: where no clean, current source is left, the fact is held back. The default is `full`, and with it nothing changes.
 - **It is kept in the database,** so REST, MCP, Hermes, LangChain, Ollama and the CLI all follow it. `REVIEN_RECALL_MODE=facts_only` tightens one process.
