@@ -5,6 +5,9 @@ All notable changes to Revien are documented here. Format follows
 
 ## [Unreleased]
 
+### Added: dislikes and changes of mind are extracted
+- "I hate ...", "I dislike ...", "I can't stand ...", "I'm not a fan of ...", "I no longer ...", "I stopped ...", "I used to ..." and "I don't ... any more" (first person) become preference claims. They were left out before, and "I used to love dark roast" was stored as "love dark roast". The label of such a claim is the whole statement, so dedup does not merge "I hate dark roast" into "I love dark roast". The rule-based extractor only. Tests: `tests/test_extractor_dislikes.py`.
+
 ### Added: a claim records who said it
 - **What was missing.** Every capture path that knew the role of a message joined the messages into one `User: ...` / `Assistant: ...` text, and the claims taken from it carried no speaker. An assistant repeating something about a person could not be told apart from the person saying it.
 - **What is recorded.** A new table, `said`, holds one row per claim, stored conversation and speaker (`user` or `assistant`), with the position of the sentence in the conversation's stored text. It holds no words. No row means the speaker is unknown.
