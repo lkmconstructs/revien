@@ -28,6 +28,7 @@ from revien.graph.clustering import CommunityDetector
 from revien.graph.units import item_unit
 from revien.ingestion.pipeline import IngestionInput, IngestionOutput, IngestionPipeline, TIMESTAMP_SOURCES
 from revien.ingestion.spoken import SPEAKERS, compose, said_by, speaker_of
+from revien.observations import Observer
 from revien.retrieval.engine import RetrievalEngine, RetrievalResponse
 from revien.semantic.index import SemanticIndex
 from revien.skills.ingest import sort_user_before_engine
@@ -132,6 +133,8 @@ class ConsolidateRequest(BaseModel):
     reindex: bool = False
     invalidate_orphans: bool = False
     alias: bool = False
+    # Gather repeated claims into observations (docs/OBSERVATIONS.md).
+    observe: bool = False
 
 
 class RecallRequest(BaseModel):
@@ -141,6 +144,9 @@ class RecallRequest(BaseModel):
     include_invalidated: bool = False
     include_context: bool = False
     include_tensions: bool = False
+    # Answer with an observation where one holds the recalled claim, and give
+    # the slots of the claims it shows to other memories.
+    include_observations: bool = False
     # Node type values to leave out of results. Unknown values are a 422.
     # None (default): no filtering, response byte-identical.
     exclude_node_types: Optional[List[str]] = None
@@ -717,6 +723,7 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             include_invalidated=request.include_invalidated,
             include_context=request.include_context,
             include_tensions=request.include_tensions,
+            include_observations=request.include_observations,
             as_of=as_of,
             source=request.source,
             exclude_node_types=request.exclude_node_types,
@@ -744,6 +751,10 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
                     # Only present when asked for — the flag-off response
                     # shape is byte-identical to pre-B1.
                     **({"tensions": r.tensions} if request.include_tensions else {}),
+                    # Only on a result that is one. TOON is written for a
+                    # model to read, and leaves the counts out.
+                    **({"observation": r.observation.to_dict(
+                        count=request.format != "toon")} if r.observation else {}),
                     # Metadata only for node types an extension lists
                     # (RECALL_METADATA_NODE_TYPES); none by default, so the
                     # stock wire shape is unchanged.
@@ -968,8 +979,28 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             reindex=request.reindex,
             invalidate_orphans=request.invalidate_orphans,
             alias=request.alias,
+            observe=request.observe,
         )
         return report.to_dict()
+
+    # ── Observations ──────────────────────────────────
+
+    @app.get("/v1/observations")
+    async def list_observations():
+        """What the person has said in several conversations, in their own
+        words: every observation that stands right now, most repeated first."""
+        found = Observer(store).list()
+        return {"count": len(found), "observations": [o.to_dict() for o in found]}
+
+    @app.post("/v1/observations/{observation_id}/dismiss",
+              dependencies=[_mutation_auth])
+    async def dismiss_observation(observation_id: str, undo: bool = Query(False)):
+        """These do not belong together: stop showing the group, and do not
+        gather its claims again. The claims are untouched. ?undo=true takes
+        it back."""
+        if not store.dismiss_observation(observation_id, not undo):
+            raise HTTPException(404, "Observation not found")
+        return {"observation_id": observation_id, "dismissed": not undo}
 
     # ── GET /v1/tensions ──────────────────────────────
 

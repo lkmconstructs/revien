@@ -144,6 +144,9 @@ class RetrievalResult:
     # CLI JSON/TOON, Hermes tool) put it on the wire only for node types an
     # extension lists (RECALL_METADATA_NODE_TYPES); the engine does not filter.
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # The observation this result stands for (revien/observations.py), only
+    # with recall(include_observations=True). `content` is then its text.
+    observation: Optional[Any] = None
 
 
 @dataclass
@@ -432,9 +435,15 @@ class RetrievalEngine:
         prefer_types: Optional[List[str]] = None,
         source: Optional[Union[str, List[str]]] = None,
         exclude_node_types: Optional[List[str]] = None,
+        include_observations: bool = False,
     ) -> RetrievalResponse:
         """
         Query the memory graph and return ranked results.
+
+        include_observations: where a ranked claim belongs to an observation,
+        answer with the observation in its place, and drop the other claims
+        it shows. Ignored with as_of or include_invalidated: an observation
+        says what stands now.
 
         exclude_node_types: node type values to leave out of the results
         (None or empty: no filtering). An unknown type raises ValueError.
@@ -1041,6 +1050,9 @@ class RetrievalEngine:
             if exact_state is not None and exact_state.boost:
                 scored_results, exact_state.rerank_moves = lift_after_rerank(
                     scored_results, rerank_head, exact_state.boost)
+        if include_observations and as_of is None and not include_invalidated:
+            scored_results = self._with_observations(
+                scored_results, top_n, source_filter)
         top_results = scored_results[:top_n]
 
         # 5b. B1 tension surfacing (opt-in): attach the LIVE other side of any
@@ -1132,6 +1144,41 @@ class RetrievalEngine:
             # proposal derived from a foreign runtime's ACTION nodes.
             skill_proposals=matching_proposals(self.store, query, source_filter),
         )
+
+    def _with_observations(
+        self, ranked: List[RetrievalResult], top_n: int,
+        source_filter: Optional[List[str]] = None,
+    ) -> List[RetrievalResult]:
+        """The first ``top_n`` of ``ranked`` with observations in place of
+        their claims. An observation takes the place and the score of its
+        best-ranked claim. Only claims whose words it shows are dropped, so
+        nothing recalled goes missing. With a source filter, only what was
+        said in those sources is read."""
+        from revien.observations import Observer
+
+        groups = self.store.observations_of(r.node_id for r in ranked)
+        if not groups:
+            return ranked
+        of_claim = {c: oid for oid, ids in groups.items() for c in ids}
+        observer = Observer(self.store)
+        alias = observer._alias()
+        shown: set = set()
+        out: List[RetrievalResult] = []
+        for r in ranked:
+            if len(out) >= top_n:
+                break
+            if r.node_id in shown:
+                continue
+            oid = of_claim.get(r.node_id)
+            seen = observer.read(
+                oid, groups[oid], source_filter, alias) if oid else None
+            if seen is not None and r.node_id in seen.claim_ids:
+                shown |= seen.claim_ids
+                r.observation, r.content = seen, seen.text()
+                r.recorded_at = _iso_utc(seen.statement.said_at)
+                r.recorded_at_source = seen.statement.said_at_source
+            out.append(r)
+        return out
 
     def _attach_tensions(
         self,

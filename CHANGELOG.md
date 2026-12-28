@@ -5,6 +5,13 @@ All notable changes to Revien are documented here. Format follows
 
 ## [Unreleased]
 
+### Added: observations, repeated memories in the person's own words
+- **What it is.** `revien dream --observe` (`POST /v1/consolidate {"observe": true}`) groups claims a person made in at least two separate conversations (`REVIEN_OBSERVATION_FLOOR`). `revien observations` / `GET /v1/observations` shows each: one sentence they said, the count of conversations, the evidence, and what they said against it. `include_observations` on `/v1/recall`, `RetrievalEngine.recall()` and the MCP recall tool, and `revien recall --observations`, answer with one in place of its claims. All of it is off by default, and without it recall and every response are unchanged.
+- **Nothing is written about the person.** Two new tables hold ids only. The sentence, the count and the verdict are read from the stored conversations each time, so archive, revive, forget and correct change them at once.
+- **What counts.** Only the person's own words. Not an assistant's, not an unknown speaker's, not a note a model stored, not unproven ownership.
+- **Corrections.** A newer sentence that says something changed ("not any more", "I stopped") leads over any number of older ones. A bare contradiction, however recent, makes it `contested`. A qualified exception is listed beside it.
+- The reading model is not given the counts (MCP, TOON). Rules and limits: `docs/OBSERVATIONS.md`. Tests: `tests/test_observations.py`.
+
 ### Added: dislikes and changes of mind are extracted
 - "I hate ...", "I dislike ...", "I can't stand ...", "I'm not a fan of ...", "I no longer ...", "I stopped ...", "I used to ..." and "I don't ... any more" (first person) become preference claims. They were left out before, and "I used to love dark roast" was stored as "love dark roast". The label of such a claim is the whole statement, so dedup does not merge "I hate dark roast" into "I love dark roast". The rule-based extractor only. Tests: `tests/test_extractor_dislikes.py`.
 

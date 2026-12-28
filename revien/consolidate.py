@@ -38,6 +38,10 @@ Passes (each individually toggleable):
                off the default sweep until a caller asks for it explicitly.
                Never merges nodes — see revien/alias.py's own header for the
                full evidence/guard contract.
+  observe    — gather repeated claims into observations (docs/OBSERVATIONS.md).
+               DEFAULT OFF. Writes which claims belong together and nothing
+               else: no claim, edge or audit row is touched, and no wording
+               is stored.
 """
 
 from __future__ import annotations
@@ -82,6 +86,8 @@ class ConsolidationReport:
     alias_edges_created: int = 0
     alias_sample: List[Dict[str, Any]] = field(default_factory=list)
     alias_note: Optional[str] = None
+    # observations: None when the pass did not run
+    observe_result: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -107,6 +113,8 @@ class ConsolidationReport:
                 "sample": self.alias_sample,
                 "note": self.alias_note,
             },
+            # Only when asked for: the report is otherwise what it always was.
+            **({"observe": self.observe_result} if self.observe_result else {}),
         }
 
 
@@ -212,6 +220,7 @@ class Consolidator:
         reindex: bool = False,
         invalidate_orphans: bool = False,
         alias: bool = False,
+        observe: bool = False,
     ) -> ConsolidationReport:
         report = ConsolidationReport(
             started_at=datetime.now(timezone.utc).isoformat()
@@ -225,6 +234,11 @@ class Consolidator:
             self._reindex_pass(report)
         if alias:
             self._alias_pass(report)
+        if observe:
+            # After alias: two names for one thing are one word here.
+            from revien.observations import Observer
+            report.observe_result = Observer(
+                self.store, semantic=self.semantic).observe().to_dict()
         self._orphan_pass(report, invalidate=invalidate_orphans)
         report.duration_ms = (time.perf_counter() - t0) * 1000
         return report

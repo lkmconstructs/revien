@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Union
 from revien import extensions as _extensions
 
 from .forget_store import ForgetStoreMixin
+from .observation_store import ObservationStoreMixin
 from .origin import derive_origin, derive_recorded_at_source
 from .spoken_store import SpokenStoreMixin
 from .schema import (
@@ -61,7 +62,7 @@ def _locked(method):
     return wrapper
 
 
-class GraphStore(ForgetStoreMixin, SpokenStoreMixin):
+class GraphStore(ForgetStoreMixin, SpokenStoreMixin, ObservationStoreMixin):
     """SQLite-backed graph store. Thread-safe: one shared connection
     (check_same_thread=False) serialized by a reentrant lock."""
 
@@ -346,6 +347,8 @@ class GraphStore(ForgetStoreMixin, SpokenStoreMixin):
         self._migrate_add_exact_lane_indexes(conn)
         # Who said what. New tables only; see graph/spoken_store.py.
         self._ensure_said_table(conn)
+        # Which claims belong together. See graph/observation_store.py.
+        self._ensure_observation_tables(conn)
 
     _EXACT_LANE_INDEXES = (
         ("idx_nodes_label_lower", "nodes(lower(label))"),

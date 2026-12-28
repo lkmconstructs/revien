@@ -145,6 +145,7 @@ def _build_server(engine: Any, pipeline: Any) -> "FastMCP":
         include_context: bool = False,
         as_of: Optional[str] = None,
         exclude_node_types: Optional[List[str]] = None,
+        include_observations: bool = False,
     ) -> Dict[str, Any]:
         """Search the user's persistent memory graph.
 
@@ -167,6 +168,12 @@ def _build_server(engine: Any, pipeline: Any) -> "FastMCP":
                 covers the moment come back. Leave unset for current truth.
             exclude_node_types: Node type values to leave out of the results
                 (e.g. ["topic"]). An unknown type is an error.
+            include_observations: Where the user has said something in
+                several conversations, answer with their own sentences
+                gathered in one result ("observation"), with what they
+                corrected or said against it. The words are theirs; what
+                they mean is for you to judge. Do not store your reading of
+                them as something the user said.
 
         Returns ranked results with content, score, and provenance path,
         plus semantic_note explaining if retrieval ran degraded.
@@ -188,6 +195,7 @@ def _build_server(engine: Any, pipeline: Any) -> "FastMCP":
             include_context=include_context,
             as_of=as_of_dt,
             exclude_node_types=exclude_node_types,
+            include_observations=include_observations,
         )
         # Mirror of POST /v1/recall's serialization (daemon/server.py) with
         # include_tensions off — the MCP face must not invent a new shape.
@@ -209,6 +217,9 @@ def _build_server(engine: Any, pipeline: Any) -> "FastMCP":
                     "project_key": r.project_key,
                     "recorded_at": r.recorded_at,
                     "recorded_at_source": r.recorded_at_source,
+                    # A model reads this: their words, and no count.
+                    **({"observation": r.observation.to_dict(count=False)}
+                       if r.observation else {}),
                     **recall_metadata_field(r.node_type, r.metadata),
                 }
                 for r in response.results

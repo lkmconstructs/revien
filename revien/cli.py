@@ -471,6 +471,9 @@ def connect(system: str, path: Optional[str]):
                    "(claude-code/codex/hermes/ollama/openai/langchain/"
                    "obsidian/file/api/...). Repeatable: --source claude-code "
                    "--source codex. Omit for no filtering.")
+@click.option("--observations", "with_observations", is_flag=True,
+              help="Gather what you said in several conversations into one "
+                   "result, in your own words (see 'revien observations')")
 @click.option("--json-output", is_flag=True, help="Output as JSON")
 @click.option("--format", "output_format", type=click.Choice(["json", "toon"]),
               default="json", show_default=True,
@@ -479,7 +482,8 @@ def connect(system: str, path: Optional[str]):
                    "tokens for a consuming LLM); 'json' keeps the existing "
                    "behavior (human-readable, or JSON with --json-output)")
 def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
-           source: tuple, json_output: bool, output_format: str):
+           source: tuple, with_observations: bool, json_output: bool,
+           output_format: str):
     """Query Revien memory from the command line."""
     from datetime import datetime
     from revien.extensions import recall_metadata_field
@@ -511,7 +515,8 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
     engine = RetrievalEngine(store)
 
     try:
-        response = engine.recall(query, top_n=top, as_of=as_of_dt, source=source_filter)
+        response = engine.recall(query, top_n=top, as_of=as_of_dt, source=source_filter,
+                                 include_observations=with_observations)
 
         if output_format == "toon":
             if json_output:
@@ -539,6 +544,8 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                         "project_key": r.project_key,
                         "recorded_at": r.recorded_at,
                         "recorded_at_source": r.recorded_at_source,
+                        **({"observation": r.observation.to_dict(count=False)}
+                           if r.observation else {}),
                         **recall_metadata_field(r.node_type, r.metadata),
                     }
                     for r in response.results
@@ -566,6 +573,8 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                         "project_key": r.project_key,
                         "recorded_at": r.recorded_at,
                         "recorded_at_source": r.recorded_at_source,
+                        **({"observation": r.observation.to_dict()}
+                           if r.observation else {}),
                         **recall_metadata_field(r.node_type, r.metadata),
                     }
                     for r in response.results
@@ -591,7 +600,12 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                 click.echo(f"  [{i}] {r.label}")
                 click.echo(f"      Type: {r.node_type} | Score: {r.score:.3f} "
                            f"| Runtime: {runtime} | Date: {said}")
-                click.echo(f"      {r.content[:120]}{'...' if len(r.content) > 120 else ''}")
+                if r.observation:
+                    n = r.observation.count
+                    click.echo(f"      Said in {n} conversation{'s' * (n != 1)}")
+                    click.echo("      " + r.content.replace("\n", "\n      "))
+                else:
+                    click.echo(f"      {r.content[:120]}{'...' if len(r.content) > 120 else ''}")
                 click.echo()
 
             if response.skill_proposals:
@@ -657,9 +671,11 @@ def tensions(db: Optional[str], include_history: bool, json_output: bool):
               help="Soft-invalidate edgeless nodes (reversible; default is report-only)")
 @click.option("--alias", "alias", is_flag=True,
               help="Also run evidence-backed ALIAS_OF inference (writes edges; opt-in)")
+@click.option("--observe", "observe", is_flag=True,
+              help="Also gather repeated memories into observations (opt-in)")
 @click.option("--json-output", is_flag=True, help="Output the full report as JSON")
 def dream(db: Optional[str], reindex: bool, invalidate_orphans: bool,
-          alias: bool, json_output: bool):
+          alias: bool, observe: bool, json_output: bool):
     """Run the consolidation pass ("dream mode"): persist confidence decay,
     refresh communities, and report orphaned memories. Nothing is deleted;
     every change is audited and reported."""
@@ -681,7 +697,8 @@ def dream(db: Optional[str], reindex: bool, invalidate_orphans: bool,
         semantic = SemanticIndex(store)
         report = Consolidator(
             store, semantic=semantic, clustering=clustering,
-        ).run(reindex=reindex, invalidate_orphans=invalidate_orphans, alias=alias)
+        ).run(reindex=reindex, invalidate_orphans=invalidate_orphans, alias=alias,
+              observe=observe)
 
         if json_output:
             click.echo(_json.dumps(report.to_dict(), indent=2))
@@ -713,6 +730,72 @@ def dream(db: Optional[str], reindex: bool, invalidate_orphans: bool,
         else:
             click.echo("  aliases   : skipped (use --alias)"
                        + (f" — {d['alias']['note']}" if d["alias"]["note"] else ""))
+        if "observe" in d:
+            o = d["observe"]
+            click.echo(f"  observed  : {len(o['formed'])} formed, "
+                       f"{len(o['changed'])} changed, {len(o['dissolved'])} dissolved "
+                       f"(see 'revien observations')")
+            for item in o["sample"][:5]:
+                click.echo(f"              {item['statement'][:70]} ({item['count']})")
+            left = o["not_the_person"]
+            if left:
+                click.echo(f"              {sum(left.values())} memories were not "
+                           "counted: " + ", ".join(
+                               f"{n} {why.replace('_', ' ')}"
+                               for why, n in sorted(left.items())))
+        else:
+            click.echo("  observed  : skipped (use --observe)")
+        click.echo()
+    finally:
+        store.close()
+
+
+@main.command()
+@click.option("--db", default=None, help="Database path")
+@click.option("--dismiss", default=None, metavar="ID",
+              help="These do not belong together: stop showing this one")
+@click.option("--undo", default=None, metavar="ID", help="Take a --dismiss back")
+@click.option("--json-output", is_flag=True, help="Output as JSON")
+def observations(db: Optional[str], dismiss: Optional[str], undo: Optional[str],
+                 json_output: bool):
+    """What you have said in several conversations, in your own words.
+    'revien dream --observe' gathers them."""
+    import json as _json
+    from revien.graph.store import GraphStore
+    from revien.observations import Observer
+
+    config = _load_config()
+    db_path = db or config.get("db_path", _default_db_path())
+    if not Path(db_path).exists():
+        click.echo("No Revien database found. Run 'revien start' first.")
+        return
+    store = GraphStore(db_path=db_path)
+    try:
+        if dismiss or undo:
+            if not store.dismiss_observation(dismiss or undo, bool(dismiss)):
+                raise click.ClickException("No observation with that id.")
+            click.echo("Dismissed. The memories themselves are untouched."
+                       if dismiss else "Back again.")
+            return
+        found = Observer(store).list()
+        if json_output:
+            click.echo(_json.dumps([o.to_dict() for o in found], indent=2))
+            return
+        if not found:
+            click.echo("No observations. Run 'revien dream --observe' to look "
+                       "for what you have said more than once.")
+            return
+        day = lambda q: f" ({q.said_at.date()})" if q.said_at else ""
+        for o in found:
+            click.echo(f"\n  {o.statement.text}")
+            click.echo(f"    said in {o.count} conversation{'s' if o.count != 1 else ''}"
+                       + (", contested" if o.contested else "")
+                       + f"   id={o.observation_id}")
+            for label, quotes in (("before that", o.corrected),
+                                  ("but also", o.against),
+                                  ("related", [q for q, _ in o.also])):
+                for q in quotes:
+                    click.echo(f"    {label}: {q.text}{day(q)}")
         click.echo()
     finally:
         store.close()
