@@ -243,6 +243,9 @@ class WordingForget:
                             new_vals[ci] = "[removed]"
                         new_vals[li] = new_vals[li][:200]
                     sets = ", ".join(f'"{c}" = ?' for c in cols)
+                    moved = (self.store.moved_quotes(
+                        conn, node_id, orig_content or "", new_vals[ci] or "")
+                        if table == "nodes" and live else [])
                     try:
                         conn.execute(f'UPDATE "{table}" SET {sets} WHERE rowid = ?',
                                      (*new_vals, rowid))
@@ -255,6 +258,7 @@ class WordingForget:
                             or [f"{table}"])
                         continue
                     if table == "nodes" and live:
+                        self.store.place_quotes(conn, moved)
                         self.store._enqueue_embed_stmt(conn, node_id)
                 for t, c in renames:
                     key = f"{t}.{c}"

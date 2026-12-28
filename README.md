@@ -233,6 +233,10 @@ revien recall "where did she live?" --as-of 2026-03-01
 
 March returns Boston; July returns Portland. The superseded fact isn't gone — it's historical, and history is queryable.
 
+**It can gather what you keep saying.** `revien dream --observe` groups claims you made in several conversations. `revien observations` shows each group as one sentence of yours, how many conversations you said it in, and what you said against it. "I don't drink it any more", said once, leads over ten older mentions. Nothing is reworded and an assistant's repetition does not count. Off by default: [docs/OBSERVATIONS.md](docs/OBSERVATIONS.md).
+
+**It can keep the past to itself.** Under `revien recall-mode facts_only` an assistant is told what is current, and not that it once had it wrong: no superseded statement, no open contradiction, no reprimand, on any route. The history stays stored, behind a token only you hold: [docs/RECALL_POLICY.md](docs/RECALL_POLICY.md).
+
 ---
 
 ## Obsidian: a second corpus, in and out
@@ -306,6 +310,8 @@ Interactive docs at `http://localhost:7437/docs` when the daemon is running.
 
 An app that saves conversations one item at a time (a chat turn, say) can name each item with `ingest_key` on `/v1/ingest`. Revien then records which nodes that item vouched for, so `POST /v1/nodes/{context id}/archive` can hide the item and what was learned only from it in one call, and `/revive` can bring it all back.
 
+Tell Revien who said it, if you know: send a conversation as `"messages": [{"role": "user", "content": "..."}, ...]` in place of `content`, or add `"speaker": "user"` when one speaker said all of it. Revien keeps a person's words apart from an assistant's. Left out, the speaker is recorded as unknown, and never guessed.
+
 recall supports TOON output (`format: "toon"` on `/v1/recall`, `--format toon` on the CLI) — measured −25% tokens vs compact JSON, −46% vs 2-space JSON (tiktoken cl100k_base, lossless round-trip verified; `revien_bench/measure_toon.py`).
 
 ---
@@ -336,6 +342,8 @@ Config lives at `~/.revien/config.json`, created on first run. Retrieval is also
 | `REVIEN_TOUCH_ON_RECALL` | off | On restores retrieval-driven frequency (a popularity loop; off by default) |
 | `REVIEN_RECENCY_WEIGHT` / `_FREQUENCY_WEIGHT` / `_PROXIMITY_WEIGHT` | `0.35 / 0.30 / 0.35` | Three-factor blend |
 | `REVIEN_EXTRACTOR` | `rule` | `ollama` / `openai` / etc. for LLM-based extraction (regex fallback always attached) |
+| `REVIEN_OBSERVATION_FLOOR` | `2` | Separate conversations an observation needs ([docs/OBSERVATIONS.md](docs/OBSERVATIONS.md)) |
+| `REVIEN_RECALL_MODE` | — | `facts_only`: this process returns current facts only ([docs/RECALL_POLICY.md](docs/RECALL_POLICY.md)) |
 | `REVIEN_EXTENSIONS` | — | Comma-separated `package.module:function` list that registers extra node and edge types ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)) |
 | `REVIEN_INGEST_DENY` | — | Comma-separated source IDs that are never captured |
 

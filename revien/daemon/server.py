@@ -27,6 +27,10 @@ from revien.graph.operations import GraphOperations
 from revien.graph.clustering import CommunityDetector
 from revien.graph.units import item_unit
 from revien.ingestion.pipeline import IngestionInput, IngestionOutput, IngestionPipeline, TIMESTAMP_SOURCES
+from revien.ingestion.spoken import SPEAKERS, compose, said_by, speaker_of
+from revien.observations import Observer
+from revien.recall_policy import OwnerOnly, is_owner
+from revien.recall_policy import policy as recall_policy
 from revien.retrieval.engine import RetrievalEngine, RetrievalResponse
 from revien.semantic.index import SemanticIndex
 from revien.skills.ingest import sort_user_before_engine
@@ -36,9 +40,22 @@ from revien.validation import ValidationError, validate_ingest, validate_recall
 
 # ── Request/Response Models ───────────────────────────────
 
+class IngestMessage(BaseModel):
+    role: str
+    content: str
+
+
 class IngestRequest(BaseModel):
     source_id: str
-    content: str
+    # The text, or `messages` in its place: a conversation, message by
+    # message, joined here as "User: ..." / "Assistant: ..." lines.
+    content: str = ""
+    messages: Optional[List[IngestMessage]] = None
+    # Who said `content`, when one speaker said all of it: "user" (the person
+    # whose memory this is) or "assistant" (a model). Omitted: unknown, and
+    # recorded as unknown. A message's role answers the same question; a role
+    # other than those two (or "human" and "ai") is unknown.
+    speaker: Optional[str] = None
     content_type: str = "conversation"
     timestamp: Optional[str] = None
     # Where `timestamp` came from (content/capture/mtime/import). Omitted:
@@ -118,6 +135,20 @@ class ConsolidateRequest(BaseModel):
     reindex: bool = False
     invalidate_orphans: bool = False
     alias: bool = False
+    # Gather repeated claims into observations (docs/OBSERVATIONS.md).
+    observe: bool = False
+
+
+#: Carries the owner's token (revien recall-mode).
+OWNER_HEADER = "X-Revien-Owner"
+#: What a connection may use without it under the facts_only recall policy:
+#: storing, recalling (facts), judging its own recalls, and routes that
+#: return no memory.
+_OPEN_UNDER_FACTS_ONLY = frozenset({
+    "/v1/ingest", "/v1/recall", "/v1/mark_used", "/v1/usage/observe",
+    "/v1/sync", "/v1/health", "/v1/semantic/status", "/mcp",
+    "", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect",
+})
 
 
 class RecallRequest(BaseModel):
@@ -127,6 +158,13 @@ class RecallRequest(BaseModel):
     include_invalidated: bool = False
     include_context: bool = False
     include_tensions: bool = False
+    # Answer with an observation where one holds the recalled claim, and give
+    # the slots of the claims it shows to other memories.
+    include_observations: bool = False
+    # Say how each result stands (current, superseded, unsettled, reprimand)
+    # and why. Under the facts_only recall policy this, as_of, tensions,
+    # invalidated and context need the owner's token (X-Revien-Owner).
+    review: bool = False
     # Node type values to leave out of results. Unknown values are a 422.
     # None (default): no filtering, response byte-identical.
     exclude_node_types: Optional[List[str]] = None
@@ -383,6 +421,31 @@ class _CaptureAuthASGI:
         await self.app(scope, receive, send)
 
 
+class _OwnerOnlyASGI:
+    """Under the facts_only recall policy, everything that reads memory other
+    than recall itself is for the owner. It goes by a list of what stays
+    open, so a route added later is closed until someone puts it there."""
+
+    def __init__(self, app, store):
+        self.app, self.store = app, store
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" \
+                and scope["path"].rstrip("/") not in _OPEN_UNDER_FACTS_ONLY \
+                and recall_policy(self.store).facts_only:
+            token = dict(scope.get("headers", [])).get(
+                OWNER_HEADER.lower().encode(), b"").decode("latin-1")
+            if not is_owner(self.store, token):
+                await _owner_only_response(OwnerOnly())(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _owner_only_response(exc: OwnerOnly) -> JSONResponse:
+    return JSONResponse(status_code=403, content={"detail": {
+        "status": "refused", "reason": "owner_only", "message": str(exc)}})
+
+
 def _mcp_http_enabled() -> bool:
     """REVIEN_MCP_HTTP gate — default OFF; the shipped REST surface is
     byte-identical when unset."""
@@ -508,6 +571,12 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
         lifespan=lifespan,
     )
 
+    app.add_middleware(_OwnerOnlyASGI, store=store)
+
+    @app.exception_handler(OwnerOnly)
+    async def _owner_only_recall(request, exc):
+        return _owner_only_response(exc)
+
     # A Node or Edge that does not fit the schema (a label over 200
     # characters, say) is a refusal of what the request carried, not a crash:
     # 422, naming the field and the kind of problem only. pydantic's own text
@@ -578,13 +647,29 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             http_request.client.host if http_request.client else "",
             http_request.headers.get("authorization", ""),
         )
+        content = request.content
+        if request.messages is not None:
+            if content or request.speaker is not None:
+                raise HTTPException(
+                    400, "Send messages, or content (with an optional "
+                         "speaker), not both")
+            content = compose(
+                (f"{m.role.strip().capitalize() or 'Unknown'}: ", m.content,
+                 speaker_of(m.role))
+                for m in request.messages if m.content.strip())
+        elif request.speaker is not None:
+            if request.speaker not in SPEAKERS:
+                raise HTTPException(
+                    400, f"Invalid speaker ({'|'.join(SPEAKERS)} expected): "
+                         f"{request.speaker}")
+            content = said_by(request.speaker, content)
         # Shared validation core (revien/validation.py) — same rules as the
         # MCP and Hermes faces. An unparseable timestamp is a 400 now, not a
         # silent drop; blank content/source_id and unknown content_type are
         # refused before they create empty memories.
         try:
             ts = validate_ingest(
-                content=request.content,
+                content=content,
                 source_id=request.source_id,
                 content_type=request.content_type,
                 timestamp=request.timestamp,
@@ -603,7 +688,7 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
                      f"expected one of {sorted(TIMESTAMP_SOURCES)}")
         input_data = IngestionInput(
             source_id=request.source_id,
-            content=request.content,
+            content=content,
             content_type=request.content_type,
             timestamp=ts,
             timestamp_source=request.timestamp_source
@@ -687,6 +772,9 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             include_invalidated=request.include_invalidated,
             include_context=request.include_context,
             include_tensions=request.include_tensions,
+            include_observations=request.include_observations,
+            review=request.review,
+            owner_token=http_request.headers.get(OWNER_HEADER),
             as_of=as_of,
             source=request.source,
             exclude_node_types=request.exclude_node_types,
@@ -714,6 +802,11 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
                     # Only present when asked for — the flag-off response
                     # shape is byte-identical to pre-B1.
                     **({"tensions": r.tensions} if request.include_tensions else {}),
+                    # Only on a result that is one. TOON is written for a
+                    # model to read, and leaves the counts out.
+                    **({"observation": r.observation.to_dict(
+                        count=request.format != "toon")} if r.observation else {}),
+                    **({"standing": r.standing} if request.review else {}),
                     # Metadata only for node types an extension lists
                     # (RECALL_METADATA_NODE_TYPES); none by default, so the
                     # stock wire shape is unchanged.
@@ -938,8 +1031,28 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             reindex=request.reindex,
             invalidate_orphans=request.invalidate_orphans,
             alias=request.alias,
+            observe=request.observe,
         )
         return report.to_dict()
+
+    # ── Observations ──────────────────────────────────
+
+    @app.get("/v1/observations")
+    async def list_observations():
+        """What the person has said in several conversations, in their own
+        words: every observation that stands right now, most repeated first."""
+        found = Observer(store).list()
+        return {"count": len(found), "observations": [o.to_dict() for o in found]}
+
+    @app.post("/v1/observations/{observation_id}/dismiss",
+              dependencies=[_mutation_auth])
+    async def dismiss_observation(observation_id: str, undo: bool = Query(False)):
+        """These do not belong together: stop showing the group, and do not
+        gather its claims again. The claims are untouched. ?undo=true takes
+        it back."""
+        if not store.dismiss_observation(observation_id, not undo):
+            raise HTTPException(404, "Observation not found")
+        return {"observation_id": observation_id, "dismissed": not undo}
 
     # ── GET /v1/tensions ──────────────────────────────
 
@@ -1107,6 +1220,11 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             status = {"unknown": 404, "expired": 410, "already_redeemed": 409,
                       "already_closed": 409, "empty_answer": 400}.get(e.code, 400)
             raise HTTPException(status, {"code": e.code, "detail": str(e)})
+        if recall_policy(store).facts_only:
+            # A judgment names the stored claim, and its label can be the
+            # older wording that recall left out.
+            for judged in result.judgments:
+                judged.label, judged.shared_terms, judged.reason = "", [], ""
         return result.model_dump(mode="json")
 
     # ── GET /v1/usage/flags ────────────────────────────
@@ -1323,6 +1441,9 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
         # Also remove the wording from every other unit that holds it (the
         # default forgets it from this node's source only and names the rest).
         everywhere: bool = False
+        # When this is a correction, forget the older words it corrected too
+        # (would_lead_again in the preview). Otherwise they lead again.
+        with_older: bool = False
         # Accepted for older clients and never stored: the verb is recorded
         # by this route, not by free text a caller sends.
         reason: str = ""
@@ -1356,7 +1477,8 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
                     "start it again with 'revien start', then forget again. "
                     "Nothing was changed.")})
         result = ops.forget_node(node_id, actor="api:forget",
-                                 everywhere=req.everywhere)
+                                 everywhere=req.everywhere,
+                                 with_older=req.with_older)
         status = result.get("status")
         if status == "not_found":
             raise HTTPException(404, f"Node not found: {node_id}")

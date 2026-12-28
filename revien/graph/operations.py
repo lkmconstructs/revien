@@ -441,12 +441,32 @@ class GraphOperations:
     def forget_node(
         self, node_id: str, reason: str = "",
         construct_id: str = "", actor: str = "api:forget",
-        everywhere: bool = False,
+        everywhere: bool = False, with_older: bool = False,
     ) -> Dict:
         """The forget verb. ``reason`` and ``construct_id`` are accepted for
-        compatibility and deliberately not stored. See ForgetEngine."""
-        return self._forget_engine().forget(
-            node_id, actor=actor, everywhere=everywhere)
+        compatibility and deliberately not stored. See ForgetEngine.
+
+        with_older: when this is a correction, forget what it corrected too
+        (``would_lead_again`` in the preview). That goes first, so that a
+        forget which stops half way never leaves the older words leading."""
+        engine = self._forget_engine()
+        older: List[str] = []
+        if with_older:
+            plan = engine.forget(node_id, dry_run=True, everywhere=everywhere)
+            rows = plan.get("would_lead_again", ())
+            for claim_id in sorted({c for row in rows for c in row["claim_ids"]}):
+                done = engine.forget(claim_id, actor=actor, everywhere=True)
+                if done["status"] in ("refused", "busy"):
+                    return {**done, "older_forgotten": older}
+                older.append(claim_id)
+            for text in (t for row in rows for t in row["wordings"]):
+                # Said in other words too: those are not the claim's own, and
+                # a forget of the claim leaves them in their conversations.
+                engine.forget_wording(text, actor=actor, allow_inside_words=True)
+        result = engine.forget(node_id, actor=actor, everywhere=everywhere)
+        if with_older:
+            result["older_forgotten"] = older
+        return result
 
     def forget_wording(self, wording: str, actor: str = "api:forget",
                        dry_run: bool = False,
@@ -516,6 +536,11 @@ class GraphOperations:
         "Choose your storage." Resolves mode/window from the environment unless
         overridden by args.
 
+        What an observation cannot do without stays (Observation.needed):
+        enough separate evidence for it to stand, and what speaks against it,
+        not every repetition. Only this sweep keeps to that. A forget and a
+        delete a person asks for do not.
+
           keep    - no-op. Nothing is removed (decay still only demotes).
           archive - soft-invalidate stale, unpinned, live nodes (REUSES leg-6a
                     ``invalidate_node``). Recoverable.
@@ -541,6 +566,10 @@ class GraphOperations:
         candidates = self.store.list_nodes(limit=999999)
         result["scanned"] = len(candidates)
 
+        from revien.observations import Observer
+        needed = {i for o in Observer(self.store).list() for i in o.needed()}
+        spared = 0
+
         stale_ids: List[str] = []
         for node in candidates:
             if node.pinned:
@@ -550,7 +579,12 @@ class GraphOperations:
             if mode == RETENTION_ARCHIVE and node.invalidated_at is not None:
                 continue  # already archived - don't re-touch
             if self._is_stale(node, cutoff):
+                if node.node_id in needed:
+                    spared += 1
+                    continue
                 stale_ids.append(node.node_id)
+        if spared:
+            result["kept_for_observations"] = spared
 
         if mode == RETENTION_ARCHIVE:
             for nid in stale_ids:

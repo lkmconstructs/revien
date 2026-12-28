@@ -457,8 +457,10 @@ class ForgetEngine(WordingForget):
             if plan.refusal is not None:
                 return {"status": "refused", "verb": VERB, "node_id": node_id,
                         "forgotten": [], "count": 0, **plan.refusal}
+            again = self._lead_again(plan)
             if dry_run:
-                return self._summary(plan, preview=True)
+                return {**self._summary(plan, preview=True),
+                        **({"would_lead_again": again} if again else {})}
             records, bound, not_bound = self._denylist_records(plan)
             self._warnings = []
             self._key_problem = None
@@ -471,9 +473,23 @@ class ForgetEngine(WordingForget):
                 return {"status": "not_found", "verb": VERB,
                         "node_id": node_id, "forgotten": [], "count": 0}
             try:
-                return self._execute(plan, actor, bound, not_bound, fallback)
+                done = self._execute(plan, actor, bound, not_bound, fallback)
             except StoreBusy:
                 return self._busy(node_id, committed=True)
+            if again:
+                done["leads_again"] = again
+            return done
+
+    def _lead_again(self, plan: "Plan") -> List[Dict]:
+        """What this forget would make current again. A forget keeps no trace
+        of what it removed, so once "I don't drink it any more" is gone
+        nothing is left to say that the older "I love it" was corrected."""
+        from revien.facts import CurrentFacts
+        from revien.recall_policy import stored_policy
+
+        rules = stored_policy(self.store)
+        return CurrentFacts(self.store, rules.assistant_names, rules.person_names
+                            ).lead_again(n.node_id for n in plan.remove)
 
     @staticmethod
     def _busy(node_id: str, committed: bool) -> Dict:
@@ -971,11 +987,13 @@ class ForgetEngine(WordingForget):
         if keep_node and not new_content.strip():
             # the node was only the cut sentence: it stays, as a marker
             new_content = "[removed]"
+        moved = self.store.moved_quotes(conn, node_id, content, new_content)
         conn.execute(
             "UPDATE nodes SET label = ?, content = ?, event_time_text = ?, "
             "source_context = ?, metadata = ? WHERE node_id = ?",
             (new_label[:200], new_content, new_ett, new_sctx,
              json.dumps(meta), node_id))
+        self.store.place_quotes(conn, moved)
         self.store._enqueue_embed_stmt(conn, node_id)
         return {"cuts": cuts, "changed": True, "replaced_label": replaced_label}
 

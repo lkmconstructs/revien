@@ -27,6 +27,7 @@ from revien.graph.schema import Node, NodeType
 from revien.dates import DATE_NOTE, said_date
 from revien.graph.store import GraphStore
 from revien.ingestion.pipeline import IngestionInput, IngestionPipeline, IngestionOutput
+from revien.ingestion.spoken import ASSISTANT, USER, compose, speaker_of
 from revien.retrieval.engine import RetrievalEngine, RetrievalResponse
 
 
@@ -203,9 +204,9 @@ class OllamaAdapter:
         for msg in history:
             role = msg.get("role", "unknown").capitalize()
             content = msg.get("content", "")
-            conversation_lines.append(f"{role}: {content}")
+            conversation_lines.append((f"{role}: ", str(content), speaker_of(role)))
 
-        full_conversation = "\n".join(conversation_lines)
+        full_conversation = compose(conversation_lines)
 
         # Ingest as a single conversation
         input_data = IngestionInput(
@@ -370,7 +371,8 @@ class OllamaAdapter:
             response: The model response.
         """
         now = datetime.now(timezone.utc)
-        exchange = f"User: {message}\nAssistant: {response}"
+        exchange = compose([("User: ", str(message), USER),
+                            ("Assistant: ", str(response), ASSISTANT)])
 
         input_data = IngestionInput(
             source_id="ollama_chat",

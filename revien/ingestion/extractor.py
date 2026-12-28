@@ -36,9 +36,21 @@ DECISION_PATTERNS = [
 PREFERENCE_PATTERNS = [
     r"(?:I |we )?prefer(?:s)? (.{5,200}?)(?:\.|$)",
     r"always use (.{5,200}?)(?:\.|$)",
-    r"(?:I |we )?don'?t (?:like|want|use) (.{5,200}?)(?:\.|$)",
+    r"(?:I |we )?don['’]?t (?:like|want|use) (.{5,200}?)(?:\.|$)",
     r"(?:I |we )?(?:like|love|enjoy) (?:using |to use )?(.{5,200}?)(?:\.|$)",
     r"(?:never|avoid) (?:use |using )?(.{5,200}?)(?:\.|$)",
+]
+
+# What somebody dislikes, or has given up. First person only, so "I hate to
+# say it" and a story about others stay out. No capture group: the label is
+# the whole statement, so that dedup, which goes by the label, does not file
+# "I hate dark roast" as one more mention of "I love dark roast".
+DISLIKE_PATTERNS = [
+    r"\b(?:I|we) (?:really |absolutely |just )?(?:hate|dislike|can['’]?t stand) (?!to |it when ).{5,200}?(?:\.|$)",
+    r"\bI(?:['’]?m| am) not a fan of .{5,200}?(?:\.|$)",
+    r"\b(?:I|we)(?:['’]ve| have)? (?:no longer (?:like|want|use|drink|eat|enjoy)|stopped (?:using|liking|drinking|eating)"
+    r"|used to (?:like|love|enjoy|prefer|use|drink|eat|hate|dislike)) .{5,200}?(?:\.|$)",
+    r"\b(?:I|we) (?:don['’]?t|do not) \w+ .{2,190}? any ?more\b",
 ]
 
 # Action markers — commitments to future work (DECISION's forward-looking
@@ -141,6 +153,7 @@ class RuleBasedExtractor:
     def _compile_patterns(self):
         self._decision_re = [re.compile(p, re.IGNORECASE | re.MULTILINE) for p in DECISION_PATTERNS]
         self._action_re = [re.compile(p, re.IGNORECASE | re.MULTILINE) for p in ACTION_PATTERNS]
+        self._dislike_re = [re.compile(p, re.IGNORECASE | re.MULTILINE) for p in DISLIKE_PATTERNS]
         self._preference_re = [re.compile(p, re.IGNORECASE | re.MULTILINE) for p in PREFERENCE_PATTERNS]
         self._fact_re = [re.compile(p, re.IGNORECASE | re.MULTILINE) for p in FACT_PATTERNS]
         self._event_re = [re.compile(p, re.IGNORECASE | re.MULTILINE) for p in EVENT_PATTERNS]
@@ -373,8 +386,13 @@ class RuleBasedExtractor:
     def _extract_preferences(self, content: str, source_id: str, now: datetime) -> List[Node]:
         preferences = []
         seen = set()
-        for pattern in self._preference_re:
+        taken = []  # "I used to love tea" is not also "love tea"
+        for pattern in self._dislike_re + self._preference_re:
             for match in pattern.finditer(content):
+                if any(a <= match.start() and match.end() <= b for a, b in taken):
+                    continue
+                if pattern in self._dislike_re:
+                    taken.append(match.span())
                 text = match.group(0).strip()
                 captured = match.group(1).strip() if match.lastindex else text
                 label = captured[:200]

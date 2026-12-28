@@ -84,10 +84,53 @@ def _save_config(config: dict) -> None:
     config_path.write_text(json.dumps(config, indent=2))
 
 
+#: Commands that print no memory, and `recall`, which follows the policy
+#: itself. Under facts_only every other command needs the owner's token.
+_OPEN_UNDER_FACTS_ONLY = {
+    "start", "mcp", "connect", "recall", "recall-mode", "ingest", "sync",
+    "sync reset", "sync-vault", "import", "import-chatgpt", "import-claude",
+    "import-readwise", "import-mem0", "import-zep", "import-graphiti",
+    "import-letta", "reindex", "status", "token", "watch",
+}
+
+
+def _owner_token(ask: bool = True) -> Optional[str]:
+    """The owner's token: REVIEN_OWNER_TOKEN, else asked for at a terminal."""
+    from revien.recall_policy import ENV_TOKEN
+
+    found = os.environ.get(ENV_TOKEN, "").strip()
+    if not found and ask and sys.stdin.isatty():
+        found = click.prompt("Owner token", hide_input=True, err=True).strip()
+    return found or None
+
+
+class _RevienCommand(click.Command):
+    """A command that keeps to the recall policy of the database it opens."""
+
+    def invoke(self, ctx):
+        name = ctx.command_path.partition(" ")[2]
+        if name not in _OPEN_UNDER_FACTS_ONLY:
+            from revien.recall_policy import MESSAGE, matches, policy_at
+
+            db = ctx.params.get("db") or _load_config().get(
+                "db_path", _default_db_path())
+            rules = policy_at(db)
+            if rules.facts_only and not matches(rules, _owner_token()):
+                raise click.ClickException(MESSAGE)
+        return super().invoke(ctx)
+
+
+class _RevienSubgroup(click.Group):
+    command_class = _RevienCommand
+
+
 class _RevienGroup(click.Group):
     """The `revien` command group. An extension that fails to load, or a
     database holding a type no extension registered (revien/extensions.py),
     ends the command with a one-line error and exit code 1, not a traceback."""
+
+    command_class = _RevienCommand
+    group_class = _RevienSubgroup
 
     def invoke(self, ctx):
         from revien.extensions import ExtensionError
@@ -458,6 +501,58 @@ def connect(system: str, path: Optional[str]):
                    "continue, vscode, hermes, file-watcher, api, obsidian")
 
 
+@main.command(name="recall-mode")
+@click.argument("mode", required=False, type=click.Choice(["full", "facts_only"]))
+@click.option("--assistant-name", "assistant_names", multiple=True,
+              help="What the assistant is called in stored notes, so a note "
+                   "telling it off by name is recognised. Repeatable")
+@click.option("--person-name", "person_names", multiple=True,
+              help="What you are called in stored notes, so \"Ann likes tea\" "
+                   "and your own \"I no longer drink tea\" are about one "
+                   "person. Repeatable")
+@click.option("--db", default=None, help="Database path")
+def recall_mode(mode: Optional[str], assistant_names: tuple, person_names: tuple,
+                db: Optional[str]):
+    """What recall may show, for every client of this database.
+
+    'facts_only' answers with what is current and leaves out superseded
+    statements, open contradictions, original conversations and anything that
+    tells the assistant off. 'full' is recall as usual. Without MODE: show
+    what is set. See docs/RECALL_POLICY.md.
+
+    The first change prints an owner token, once. Every later change, and any
+    look at what facts_only holds back, needs it. Keep it away from the
+    assistant."""
+    from revien.graph.store import GraphStore
+    from revien.recall_policy import OwnerOnly, policy, set_policy, stored_policy
+
+    config = _load_config()
+    store = GraphStore(db_path=db or config.get("db_path", _default_db_path()))
+    try:
+        if mode is None:
+            here, kept = policy(store), stored_policy(store)
+            click.echo(f"Recall mode: {here.mode}"
+                       + ("" if here.mode == kept.mode else
+                          " (from REVIEN_RECALL_MODE, for this process)"))
+            click.echo(f"Owner token: {'set' if kept.owner_hash else 'not made yet'}")
+            return
+        known = bool(stored_policy(store).owner_hash)
+        try:
+            made = set_policy(store, mode, _owner_token() if known else None,
+                              assistant_names or None, person_names or None)
+        except OwnerOnly:
+            raise click.ClickException(
+                "Changing the recall mode needs the owner's token.")
+        click.echo(f"Recall mode: {mode}")
+        if made:
+            click.echo("Owner token, shown this once:")
+            click.echo(made)
+            click.echo("Changing this again, history and review need it. It "
+                       "cannot be shown again. Do not give it to the assistant.")
+    finally:
+        store.close()
+
+
 @main.command()
 @click.argument("query")
 @click.option("--top", default=5, help="Number of results to return")
@@ -471,6 +566,12 @@ def connect(system: str, path: Optional[str]):
                    "(claude-code/codex/hermes/ollama/openai/langchain/"
                    "obsidian/file/api/...). Repeatable: --source claude-code "
                    "--source codex. Omit for no filtering.")
+@click.option("--observations", "with_observations", is_flag=True,
+              help="Gather what you said in several conversations into one "
+                   "result, in your own words (see 'revien observations')")
+@click.option("--review", is_flag=True,
+              help="Say how each result stands (current, superseded, "
+                   "unsettled, reprimand) and which words decided that")
 @click.option("--json-output", is_flag=True, help="Output as JSON")
 @click.option("--format", "output_format", type=click.Choice(["json", "toon"]),
               default="json", show_default=True,
@@ -479,7 +580,8 @@ def connect(system: str, path: Optional[str]):
                    "tokens for a consuming LLM); 'json' keeps the existing "
                    "behavior (human-readable, or JSON with --json-output)")
 def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
-           source: tuple, json_output: bool, output_format: str):
+           source: tuple, with_observations: bool, review: bool, json_output: bool,
+           output_format: str):
     """Query Revien memory from the command line."""
     from datetime import datetime
     from revien.extensions import recall_metadata_field
@@ -507,11 +609,20 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
     # accepts either a bare string or a list, list is simplest here.
     source_filter = list(source) if source else None
 
+    from revien.recall_policy import OwnerOnly, policy
+
     store = GraphStore(db_path=db_path)
     engine = RetrievalEngine(store)
 
     try:
-        response = engine.recall(query, top_n=top, as_of=as_of_dt, source=source_filter)
+        needs_owner = (as_of_dt is not None or review) and policy(store).facts_only
+        try:
+            response = engine.recall(
+                query, top_n=top, as_of=as_of_dt, source=source_filter,
+                include_observations=with_observations, review=review,
+                owner_token=_owner_token() if needs_owner else None)
+        except OwnerOnly as e:
+            raise click.ClickException(str(e))
 
         if output_format == "toon":
             if json_output:
@@ -539,6 +650,9 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                         "project_key": r.project_key,
                         "recorded_at": r.recorded_at,
                         "recorded_at_source": r.recorded_at_source,
+                        **({"observation": r.observation.to_dict(count=False)}
+                           if r.observation else {}),
+                        **({"standing": r.standing} if review else {}),
                         **recall_metadata_field(r.node_type, r.metadata),
                     }
                     for r in response.results
@@ -566,6 +680,9 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                         "project_key": r.project_key,
                         "recorded_at": r.recorded_at,
                         "recorded_at_source": r.recorded_at_source,
+                        **({"observation": r.observation.to_dict()}
+                           if r.observation else {}),
+                        **({"standing": r.standing} if review else {}),
                         **recall_metadata_field(r.node_type, r.metadata),
                     }
                     for r in response.results
@@ -591,7 +708,16 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                 click.echo(f"  [{i}] {r.label}")
                 click.echo(f"      Type: {r.node_type} | Score: {r.score:.3f} "
                            f"| Runtime: {runtime} | Date: {said}")
-                click.echo(f"      {r.content[:120]}{'...' if len(r.content) > 120 else ''}")
+                if r.observation:
+                    n = r.observation.count
+                    click.echo(f"      Said in {n} conversation{'s' * (n != 1)}")
+                    click.echo("      " + r.content.replace("\n", "\n      "))
+                else:
+                    click.echo(f"      {r.content[:120]}{'...' if len(r.content) > 120 else ''}")
+                if r.standing:
+                    click.echo(f"      Standing: {r.standing['status']}")
+                    for q in r.standing["because"]:
+                        click.echo(f"        because of: {q['quote']} ({q['speaker']})")
                 click.echo()
 
             if response.skill_proposals:
@@ -657,9 +783,11 @@ def tensions(db: Optional[str], include_history: bool, json_output: bool):
               help="Soft-invalidate edgeless nodes (reversible; default is report-only)")
 @click.option("--alias", "alias", is_flag=True,
               help="Also run evidence-backed ALIAS_OF inference (writes edges; opt-in)")
+@click.option("--observe", "observe", is_flag=True,
+              help="Also gather repeated memories into observations (opt-in)")
 @click.option("--json-output", is_flag=True, help="Output the full report as JSON")
 def dream(db: Optional[str], reindex: bool, invalidate_orphans: bool,
-          alias: bool, json_output: bool):
+          alias: bool, observe: bool, json_output: bool):
     """Run the consolidation pass ("dream mode"): persist confidence decay,
     refresh communities, and report orphaned memories. Nothing is deleted;
     every change is audited and reported."""
@@ -681,7 +809,8 @@ def dream(db: Optional[str], reindex: bool, invalidate_orphans: bool,
         semantic = SemanticIndex(store)
         report = Consolidator(
             store, semantic=semantic, clustering=clustering,
-        ).run(reindex=reindex, invalidate_orphans=invalidate_orphans, alias=alias)
+        ).run(reindex=reindex, invalidate_orphans=invalidate_orphans, alias=alias,
+              observe=observe)
 
         if json_output:
             click.echo(_json.dumps(report.to_dict(), indent=2))
@@ -713,6 +842,72 @@ def dream(db: Optional[str], reindex: bool, invalidate_orphans: bool,
         else:
             click.echo("  aliases   : skipped (use --alias)"
                        + (f" — {d['alias']['note']}" if d["alias"]["note"] else ""))
+        if "observe" in d:
+            o = d["observe"]
+            click.echo(f"  observed  : {len(o['formed'])} formed, "
+                       f"{len(o['changed'])} changed, {len(o['dissolved'])} dissolved "
+                       f"(see 'revien observations')")
+            for item in o["sample"][:5]:
+                click.echo(f"              {item['statement'][:70]} ({item['count']})")
+            left = o["not_the_person"]
+            if left:
+                click.echo(f"              {sum(left.values())} memories were not "
+                           "counted: " + ", ".join(
+                               f"{n} {why.replace('_', ' ')}"
+                               for why, n in sorted(left.items())))
+        else:
+            click.echo("  observed  : skipped (use --observe)")
+        click.echo()
+    finally:
+        store.close()
+
+
+@main.command()
+@click.option("--db", default=None, help="Database path")
+@click.option("--dismiss", default=None, metavar="ID",
+              help="These do not belong together: stop showing this one")
+@click.option("--undo", default=None, metavar="ID", help="Take a --dismiss back")
+@click.option("--json-output", is_flag=True, help="Output as JSON")
+def observations(db: Optional[str], dismiss: Optional[str], undo: Optional[str],
+                 json_output: bool):
+    """What you have said in several conversations, in your own words.
+    'revien dream --observe' gathers them."""
+    import json as _json
+    from revien.graph.store import GraphStore
+    from revien.observations import Observer
+
+    config = _load_config()
+    db_path = db or config.get("db_path", _default_db_path())
+    if not Path(db_path).exists():
+        click.echo("No Revien database found. Run 'revien start' first.")
+        return
+    store = GraphStore(db_path=db_path)
+    try:
+        if dismiss or undo:
+            if not store.dismiss_observation(dismiss or undo, bool(dismiss)):
+                raise click.ClickException("No observation with that id.")
+            click.echo("Dismissed. The memories themselves are untouched."
+                       if dismiss else "Back again.")
+            return
+        found = Observer(store).list()
+        if json_output:
+            click.echo(_json.dumps([o.to_dict() for o in found], indent=2))
+            return
+        if not found:
+            click.echo("No observations. Run 'revien dream --observe' to look "
+                       "for what you have said more than once.")
+            return
+        day = lambda q: f" ({q.said_at.date()})" if q.said_at else ""
+        for o in found:
+            click.echo(f"\n  {o.statement.text}")
+            click.echo(f"    said in {o.count} conversation{'s' if o.count != 1 else ''}"
+                       + (", contested" if o.contested else "")
+                       + f"   id={o.observation_id}")
+            for label, quotes in (("before that", o.corrected),
+                                  ("but also", o.against),
+                                  ("related", [q for q, _ in o.also])):
+                for q in quotes:
+                    click.echo(f"    {label}: {q.text}{day(q)}")
         click.echo()
     finally:
         store.close()
@@ -784,11 +979,14 @@ def aliases(db: Optional[str], remove_edge_id: Optional[str],
 @main.command()
 @click.argument("content")
 @click.option("--source", default="cli", help="Source identifier")
+@click.option("--speaker", type=click.Choice(["user", "assistant"]), default=None,
+              help="Who said it: you (user), or a model. Left out, it is unknown.")
 @click.option("--db", default=None, help="Database path")
-def ingest(content: str, source: str, db: Optional[str]):
+def ingest(content: str, source: str, speaker: Optional[str], db: Optional[str]):
     """Manually ingest content into Revien."""
     from revien.graph.store import GraphStore
     from revien.ingestion.pipeline import IngestionInput, IngestionPipeline
+    from revien.ingestion.spoken import said_by
 
     config = _load_config()
     db_path = db or config.get("db_path", _default_db_path())
@@ -800,7 +998,7 @@ def ingest(content: str, source: str, db: Optional[str]):
         # Manual capture: when it was said is now, and that is what we stamp.
         result = pipeline.ingest(IngestionInput(
             source_id=source,
-            content=content,
+            content=said_by(speaker, content),
             timestamp=datetime.now(timezone.utc),
             timestamp_source="capture",
         ))
@@ -2204,6 +2402,11 @@ def _confirm_forget(prompt: str, stdin_was_used: bool) -> bool:
                    "(nothing is deleted), and keep it out of every source. "
                    "Without it, a forget is per source and the response names "
                    "the other sources that still hold the wording")
+@click.option("--with-older", is_flag=True,
+              help="When this is a correction (\"I don't drink it any more\"), "
+                   "also forget the older words it corrected. Without it they "
+                   "lead again, because a forget keeps no trace of what it "
+                   "removed. Asked about when you confirm")
 @click.option("--db", default=None, help="Database path")
 @click.option("--yes", "yes", is_flag=True, help="Do not ask before forgetting")
 @click.option("--include-longer-words", "include_longer_words", is_flag=True,
@@ -2218,7 +2421,7 @@ def _confirm_forget(prompt: str, stdin_was_used: bool) -> bool:
                    "only; default http://127.0.0.1:7437)")
 @click.option("--json-output", is_flag=True, help="Output the result as JSON")
 def forget(node_id: Optional[str], wording: Optional[str], everywhere: bool,
-           db: Optional[str], yes: bool, include_longer_words: bool,
+           with_older: bool, db: Optional[str], yes: bool, include_longer_words: bool,
            preview: bool, daemon_url: str, json_output: bool):
     """Forget one specific thing: a fact, an entity, a decision or a
     preference. Privacy, not housekeeping.
@@ -2349,17 +2552,21 @@ def forget(node_id: Optional[str], wording: Optional[str], everywhere: bool,
                            + " | ".join(plan["reentry"]["stops"]))
                 click.echo("  would not stop: "
                            + " | ".join(plan["reentry"]["does_not_stop"]))
+                _echo_lead_again(plan.get("would_lead_again"))
             return
         if not yes:
             click.echo(plan["blast_radius"])
             click.echo(f"  {len(plan['would_remove'])} node(s) removed, "
                        f"{len(plan['would_cut_back'])} cut back, "
                        f"{len(plan['would_keep'])} kept.")
+            _echo_lead_again(plan.get("would_lead_again"))
+            if plan.get("would_lead_again") and not with_older:
+                with_older = click.confirm("Forget those too?")
             if not click.confirm("Forget this?"):
                 click.echo("Nothing was changed.")
                 raise SystemExit(1)
         result = ops.forget_node(node_id, actor="cli:forget",
-                                 everywhere=everywhere)
+                                 everywhere=everywhere, with_older=with_older)
     finally:
         store.close()
 
@@ -2375,6 +2582,21 @@ def forget(node_id: Optional[str], wording: Optional[str], everywhere: bool,
                f"and {result['edges_before']} to {result['edges_after']} edges.")
     for u in result["not_bound"]:
         click.echo(f"  {u['note']}")
+    if result.get("older_forgotten"):
+        click.echo(f"  forgot {len(result['older_forgotten'])} older claim(s) it "
+                   "had corrected")
+    _echo_lead_again(result.get("leads_again"), done=True)
+
+
+def _echo_lead_again(rows, done: bool = False) -> None:
+    """Say what a forgotten correction brings back."""
+    if not rows:
+        return
+    click.echo(f"  This {'was' if done else 'is'} a correction. Without it the "
+               f"older words {'lead' if done else 'would lead'} again:")
+    for r in rows:
+        n = r["conversations"]
+        click.echo(f"    \"{r['statement']}\" (said in {n} conversation{'s' * (n != 1)})")
 
 
 @main.command(name="delete")
