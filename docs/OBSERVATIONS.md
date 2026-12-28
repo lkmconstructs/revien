@@ -30,6 +30,7 @@ A claim records who said it (`said`, see the changelog). Only sentences the **pe
 | A speaker nobody recorded | No, and never guessed |
 | A note a model saved through a store tool | No: a model worded it |
 | A question the person asked | No |
+| A promise ("I will let you know") | No: it says nothing about the person |
 
 The count is of separate **conversations** (the `session_key`, else the capture's own unit). Ten messages of one chat count once. An observation needs two (`REVIEN_OBSERVATION_FLOOR`).
 
@@ -62,7 +63,13 @@ A `conflicts_with` or `contradicts` edge between two claims counts as a contradi
 
 - An archived conversation stops counting, and counts again when it is revived.
 - When the leading sentence is forgotten, another surviving one leads. With too few conversations left, the observation is not shown. Its next pass removes a group with nothing left.
-- **When a correction is forgotten, the older words lead again.** Revien keeps no trace of what it was told to forget, so nothing is left to say they were ever corrected. The forget says so first (below).
+- **When a correction is forgotten, the older words lead again.** Revien keeps no trace of what it was told to forget, so nothing is left to say they were ever corrected. The forget says so first: the preview lists what would lead again (`would_lead_again`), and `revien forget` offers to forget those words too (`--with-older`, or `"with_older": true` over HTTP).
+
+## Clean-up
+
+The retention sweep keeps what an observation cannot do without: its statement, evidence from as many conversations as it needs to stand, and one quote of each thing said against it. Other repetitions are archived or expired as before, so the count can go down to the minimum. Only the sweep keeps to this. A forget or a delete a person asks for always goes through.
+
+Under the `facts_only` recall policy the same rules decide what is current, and a reader sees only the outcome: [RECALL_POLICY.md](RECALL_POLICY.md).
 
 ## In recall
 

@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 _SEMANTIC_OFF_WARNED = False
 
 from revien.extensions import LEAF_NODE_TYPES, all_node_type_values
+from revien.facts import CurrentFacts
 from revien.graph.schema import EdgeType, Node, NodeType, SourceType
 from revien.graph.store import GraphStore
 from revien.graph.operations import GraphOperations
@@ -41,6 +42,8 @@ from revien.neural.training import TrainingLoop
 # Semantic/vector layer is opt-in (pip install revien[semantic]). SemanticIndex
 # imports cleanly without the extra and self-disables (is_enabled False), so
 # recall() runs the unchanged graph path when it is absent or REVIEN_SEMANTIC=0.
+from revien.recall_policy import env_mode, require_owner
+from revien.recall_policy import policy as recall_policy
 from revien.semantic.index import SemanticIndex
 from revien.semantic.rerank import CrossEncoderReranker
 from revien.skills.ingest import skill_index_row
@@ -147,6 +150,9 @@ class RetrievalResult:
     # The observation this result stands for (revien/observations.py), only
     # with recall(include_observations=True). `content` is then its text.
     observation: Optional[Any] = None
+    # How the claim stands and why (revien/facts.py), only with
+    # recall(review=True).
+    standing: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -252,6 +258,7 @@ class RetrievalEngine:
         reranker: Optional[CrossEncoderReranker] = None,
         exact: Optional[bool] = None,
     ):
+        env_mode()  # a mistyped REVIEN_RECALL_MODE fails here, not at a recall
         self.store = store
         self.ops = GraphOperations(store)
         self.extractor = RuleBasedExtractor()
@@ -436,9 +443,21 @@ class RetrievalEngine:
         source: Optional[Union[str, List[str]]] = None,
         exclude_node_types: Optional[List[str]] = None,
         include_observations: bool = False,
+        review: bool = False,
+        owner_token: Optional[str] = None,
     ) -> RetrievalResponse:
         """
         Query the memory graph and return ranked results.
+
+        What may be shown follows the recall policy of the database and the
+        process (revien/recall_policy.py), which no argument of this method
+        changes. Under ``facts_only`` a plain recall returns current facts,
+        and one that asks for more (as_of, include_invalidated,
+        include_context, include_tensions, debug, review) raises OwnerOnly
+        unless ``owner_token`` is the owner's.
+
+        review: say on each result how it stands (current, superseded,
+        unsettled, reprimand) and which words decided that.
 
         include_observations: where a ranked claim belongs to an observation,
         answer with the observation in its place, and drop the other claims
@@ -502,6 +521,12 @@ class RetrievalEngine:
             RetrievalResponse with ranked nodes and timing data
         """
         start_time = time.perf_counter()
+        rules = recall_policy(self.store)
+        facts_only = rules.facts_only
+        if facts_only and (as_of is not None or include_invalidated or include_context
+                           or include_tensions or debug or review):
+            require_owner(self.store, owner_token)
+            facts_only = False
         # Honest bound, not a silent lie: the old min(top_n, 20) quietly
         # returned 20 to a caller asking for 30 — an evaluation probing rank
         # depth measured the clamp, not the ranking. 200 bounds pathological
@@ -1050,7 +1075,11 @@ class RetrievalEngine:
             if exact_state is not None and exact_state.boost:
                 scored_results, exact_state.rerank_moves = lift_after_rerank(
                     scored_results, rerank_head, exact_state.boost)
-        if include_observations and as_of is None and not include_invalidated:
+        if facts_only:
+            scored_results = CurrentFacts(
+                self.store, rules.assistant_names, rules.person_names,
+            ).pick(scored_results, top_n, source_filter)
+        elif include_observations and as_of is None and not include_invalidated:
             scored_results = self._with_observations(
                 scored_results, top_n, source_filter)
         top_results = scored_results[:top_n]
@@ -1061,6 +1090,12 @@ class RetrievalEngine:
         # is a no-op: zero queries, response byte-identical.
         if include_tensions and top_results:
             self._attach_tensions(top_results, source_filter)
+        if review and top_results:
+            stands = CurrentFacts(
+                self.store, rules.assistant_names, rules.person_names,
+            ).review(r.node_id for r in top_results)
+            for r in top_results:
+                r.standing = stands.get(r.node_id)
 
         # 6. Touch retrieved nodes (update access tracking). Env-gated
         # (REVIEN_TOUCH_ON_RECALL=0 disables) because this is the frequency
@@ -1142,7 +1177,9 @@ class RetrievalEngine:
             # is the SAME normalized filter recall() applies everywhere
             # else — a filtered recall's skill_proposals never surfaces a
             # proposal derived from a foreign runtime's ACTION nodes.
-            skill_proposals=matching_proposals(self.store, query, source_filter),
+            # A proposal is an instruction drafted from history, not a fact.
+            skill_proposals=[] if facts_only else matching_proposals(
+                self.store, query, source_filter),
         )
 
     def _with_observations(

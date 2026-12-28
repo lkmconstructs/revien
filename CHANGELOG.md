@@ -5,6 +5,17 @@ All notable changes to Revien are documented here. Format follows
 
 ## [Unreleased]
 
+### Added: a recall policy, `facts_only`
+- **What it is.** `revien recall-mode facts_only` makes every recall of a database answer with what is current and leave out how it came to be: no superseded statement, neither side of an open contradiction, no conflict marker, no original conversation, and no sentence that tells the assistant off or tells it how to behave. What replaced a superseded claim is returned in its place. Nothing is reworded: where no clean, current source is left, the fact is held back. The default is `full`, and with it nothing changes.
+- **It is kept in the database,** so REST, MCP, Hermes, LangChain, Ollama and the CLI all follow it. `REVIEN_RECALL_MODE=facts_only` tightens one process.
+- **The owner's token.** Printed once, stored as a hash. Without it, `as_of`, original conversations, invalidated claims, tensions, debug output and review are refused, and so are all other routes and commands that show memory. `X-Revien-Owner` / `REVIEN_OWNER_TOKEN` carry it.
+- **Review.** `review` on `/v1/recall`, `revien recall --review`: how each result stands (`current`, `superseded`, `unsettled`, `reprimand`) and which words decided that.
+- Limits, the reprimand filter's above all: `docs/RECALL_POLICY.md`. Tests: `tests/test_facts_only.py`.
+
+### Added: a forget says what it brings back
+- Forgetting a correction ("I no longer drink it") makes the older words it corrected lead again, because no trace of a forgotten claim is kept. The preview lists them (`would_lead_again`), the result says so (`leads_again`), and `revien forget` offers to forget them too (`--with-older`, `"with_older": true`).
+- **Retention.** The sweep keeps what an observation cannot do without: enough separate evidence for it to stand, and what speaks against it (`kept_for_observations`). Not every repetition, and never against a forget or a delete.
+
 ### Added: observations, repeated memories in the person's own words
 - **What it is.** `revien dream --observe` (`POST /v1/consolidate {"observe": true}`) groups claims a person made in at least two separate conversations (`REVIEN_OBSERVATION_FLOOR`). `revien observations` / `GET /v1/observations` shows each: one sentence they said, the count of conversations, the evidence, and what they said against it. `include_observations` on `/v1/recall`, `RetrievalEngine.recall()` and the MCP recall tool, and `revien recall --observations`, answer with one in place of its claims. All of it is off by default, and without it recall and every response are unchanged.
 - **Nothing is written about the person.** Two new tables hold ids only. The sentence, the count and the verdict are read from the stored conversations each time, so archive, revive, forget and correct change them at once.

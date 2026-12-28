@@ -370,6 +370,12 @@ class TestPass:
         m.store.dismiss_observation(oid, False)
         assert m.one.count == 2
 
+    def test_a_promise_is_no_observation(self, m):
+        for _ in range(3):
+            m.say("I'll review the pull request tomorrow.")
+        assert [n for n in m.store.list_nodes(limit=99) if n.node_type is NodeType.ACTION]
+        assert m.observe().formed == []
+
     def test_unrelated_things_stay_apart(self, m):
         for t in (DARK, "I love dark chocolate.", "I prefer tabs over spaces."):
             m.say(t), m.say(t)
@@ -549,3 +555,136 @@ class TestFaces:
         content = res[0] if isinstance(res, tuple) else res
         o = json.loads(content[0].text)["results"][0]["observation"]
         assert o["statement"] == DARK and "count" not in o
+
+
+# ── what a forget brings back ─────────────────────────────────────────────
+
+class TestForgettingACorrection:
+    CHANGE = "I no longer drink dark roast."
+
+    @pytest.fixture
+    def changed(self, m):
+        for _ in range(4):
+            m.say(DARK)
+        m.say("I love smoky dark roast.")
+        m.say(self.CHANGE)
+        m.observe()
+        m.change = m.claims("no longer")[0].node_id
+        return m
+
+    def test_the_preview_says_what_would_lead_again(self, changed):
+        plan = changed.ops._forget_engine().forget(changed.change, dry_run=True)
+        assert [(r["statement"], r["conversations"]) for r in plan["would_lead_again"]] \
+            == [(DARK, 4), ("I love smoky dark roast.", 1)]
+
+    def test_the_forget_goes_through_and_says_it_too(self, changed):
+        done = changed.ops.forget_node(changed.change)
+        assert done["status"] == "forgotten"
+        assert done["leads_again"][0]["statement"] == DARK
+        assert changed.one.statement.text == DARK
+        dump = "\n".join(changed.store._get_conn().iterdump())
+        assert "no longer drink" not in dump
+
+    def test_the_older_ones_go_with_it_when_asked(self, changed):
+        done = changed.ops.forget_node(changed.change, with_older=True)
+        assert done["status"] == "forgotten" and len(done["older_forgotten"]) == 1
+        assert "leads_again" not in done and changed.seen() == []
+        assert "dark roast" not in "\n".join(changed.store._get_conn().iterdump())
+
+    def test_no_word_of_it_for_anything_else(self, changed):
+        ops = changed.ops
+        changed.say("I hate green tea."), changed.say("I love green tea.")
+        for node in changed.claims("green tea") + changed.claims("love dark"):
+            assert "would_lead_again" not in ops._forget_engine().forget(
+                node.node_id, dry_run=True)
+        assert "leads_again" not in ops.forget_node(changed.claims("love dark")[0].node_id)
+
+    def test_one_claim_that_holds_both_takes_both_along(self, m):
+        """Dedup can file a change under the claim it changes."""
+        m.say(DARK)
+        claim, = m.claims()
+        ctx = m.say("Hello, how are things?")
+        text = m.store.get_node(ctx).content + "\n" + self.CHANGE
+        m.store.update_node(ctx, content=text)
+        m.store.record_said(claim.node_id, ctx, [
+            (text.index(self.CHANGE), len(text), USER)])
+        m.store.record_provenance(
+            claim.node_id, m.store.get_provenance(ctx)[0]["unit_id"])
+        assert Observer(m.store).read("x", [claim.node_id]).statement.text == self.CHANGE
+        assert "would_lead_again" not in m.ops._forget_engine().forget(
+            claim.node_id, dry_run=True)
+
+    def test_what_a_second_correction_still_says_does_not_lead(self, changed):
+        changed.say("I stopped drinking dark roast.")
+        assert "would_lead_again" not in changed.ops._forget_engine().forget(
+            changed.change, dry_run=True)
+
+    def test_cli_warns_first_and_offers(self, changed, tmp_path):
+        from click.testing import CliRunner
+        from revien.cli import main
+        run = lambda *a, **k: CliRunner().invoke(
+            main, ["forget", changed.change, "--db", str(tmp_path / "m.db"), *a], **k)
+        out = run("--preview").output
+        assert "would lead again" in out and "said in 4 conversations" in out
+        out = run(input="n\nn\n").output
+        assert out.index("would lead again") < out.index("Forget those too?") \
+            < out.index("Forget this?") and "Nothing was changed" in out
+        assert changed.claims("no longer")
+        assert "forgot 1 older claim" in run(input="y\ny\n").output
+        assert not changed.claims("dark roast")
+
+    def test_rest(self, changed, tmp_path):
+        from fastapi.testclient import TestClient
+        from revien.daemon.server import create_app
+        with TestClient(create_app(db_path=str(tmp_path / "m.db"))) as c:
+            url = f"/v1/nodes/{changed.change}/forget"
+            assert c.get(url + "/preview").json()["would_lead_again"]
+            assert c.post(url, json={"with_older": True}).json()["older_forgotten"]
+
+
+# ── clean-up ──────────────────────────────────────────────────────────────
+
+class TestRetention:
+    def sweep(self, m, mode="archive"):
+        m.store._get_conn().execute(
+            "UPDATE nodes SET last_referenced = NULL, created_at = '2020-01-01T00:00:00+00:00'")
+        return m.ops.apply_retention(mode=mode, days=30)
+
+    def full(self, m):
+        for _ in range(8):
+            m.say(DARK)
+        m.say("I hate dark roast."), m.say("I hate dark roast.")
+        m.say("I prefer tabs over spaces.")
+
+    @pytest.mark.parametrize("mode", ["archive", "expire"])
+    def test_it_keeps_what_an_observation_stands_on_and_no_more(self, m, mode):
+        self.full(m), m.observe()
+        assert m.one.count == 8
+        done = self.sweep(m, mode)
+        o = m.one
+        assert (o.statement.text, o.count, o.contested) == (DARK, 2, True)
+        left = [n for n in m.store.list_nodes(limit=999) if n.invalidated_at is None]
+        contexts = [n for n in left if n.node_type is NodeType.CONTEXT]
+        assert len(contexts) == 3  # two that support it, one against
+        assert not any("tabs" in n.content for n in left)
+        assert done["kept_for_observations"] == 5
+
+    def test_a_correction_stays_with_enough_of_what_it_corrected(self, m):
+        for _ in range(8):
+            m.say(DARK)
+        m.say("I no longer drink dark roast.")
+        m.observe(), self.sweep(m)
+        assert m.one.statement.text == "I no longer drink dark roast."
+
+    def test_without_observations_the_sweep_is_as_it_was(self, m):
+        self.full(m)
+        done = self.sweep(m)
+        assert "kept_for_observations" not in done
+        assert not [n for n in m.store.list_nodes(limit=999) if n.invalidated_at is None]
+
+    def test_a_forget_and_a_delete_go_first(self, m):
+        self.full(m), m.observe(), self.sweep(m)
+        m.ops.forget_node(m.one.statement.claim_id)
+        assert not m.claims("love dark roast")
+        m.ops.delete_node(m.claims("hate")[0].node_id)
+        assert not m.claims("hate")

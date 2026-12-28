@@ -7,7 +7,7 @@ second bookkeeping, and there is no copy of anyone's words to scrub.
 """
 
 import sqlite3
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 from .forget_store import _locked, _now
 
@@ -106,3 +106,64 @@ class ObservationStoreMixin:
             (_now() if dismissed else None, observation_id)).rowcount > 0
         self._commit(conn)
         return done
+
+    # ── reads for facts-only recall (revien/facts.py) ─────
+
+    @_locked
+    def live_claim_texts(self) -> List[Tuple[str, str]]:
+        """(id, content) of every live node that states something."""
+        return self._get_conn().execute(
+            "SELECT node_id, content FROM nodes WHERE invalidated_at IS NULL "
+            "AND node_type NOT IN ('context','entity','topic','skill')").fetchall()
+
+    @_locked
+    def contexts_of(self, claim_ids: Iterable[str]) -> Dict[str, List]:
+        """{claim id: the stored conversations an edge joins it to}."""
+        ids = list(claim_ids)
+        conn = self._get_conn()
+        pairs = set()
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            marks = ",".join("?" * len(chunk))
+            for mine, other in (("source_node_id", "target_node_id"),
+                                ("target_node_id", "source_node_id")):
+                pairs.update(conn.execute(
+                    f"SELECT e.{mine}, n.node_id FROM edges e "
+                    f"JOIN nodes n ON n.node_id = e.{other} "
+                    f"WHERE e.{mine} IN ({marks}) AND n.node_type = 'context' "
+                    "AND n.invalidated_at IS NULL", chunk))
+        nodes = self.get_nodes_bulk({c for _, c in pairs})
+        out: Dict[str, List] = {}
+        for claim, ctx in sorted(pairs):
+            if nodes.get(ctx) is not None:
+                out.setdefault(claim, []).append(nodes[ctx])
+        return out
+
+    @_locked
+    def open_candidate_pairs(self, claim_ids: Iterable[str]) -> Set[FrozenSet[str]]:
+        """Pairs of these claims queued for a person to say which one holds."""
+        ids = set(claim_ids)
+        return {frozenset(r) for r in self._get_conn().execute(
+            "SELECT existing_node_id, new_node_id FROM supersession_candidates "
+            "WHERE resolved_at IS NULL") if set(r) <= ids}
+
+    @_locked
+    def claims_of_contexts_with(self, words: Iterable[str],
+                                claim_ids: Iterable[str]) -> Set[str]:
+        """Which of these claims an edge joins to a live stored conversation
+        that has any of these words in it."""
+        words, ids, found = list(words), list(claim_ids), set()
+        conn = self._get_conn()
+        has = " OR ".join(["instr(lower(n.content), ?) > 0"] * len(words))
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            marks = ",".join("?" * len(chunk))
+            for mine, other in (("source_node_id", "target_node_id"),
+                                ("target_node_id", "source_node_id")):
+                found.update(r[0] for r in conn.execute(
+                    f"SELECT DISTINCT e.{mine} FROM edges e "
+                    f"JOIN nodes n ON n.node_id = e.{other} "
+                    f"WHERE e.{mine} IN ({marks}) AND n.node_type = 'context' "
+                    f"AND n.invalidated_at IS NULL AND ({has})",
+                    [*chunk, *words]))
+        return found

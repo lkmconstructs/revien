@@ -40,7 +40,9 @@ MAX_QUOTE = 400
 MAX_SHOWN = 5
 #: Dates that say when the words were said, and so can order two statements.
 _SAID_AT = ("content", "capture")
-_NOT_CLAIMS = (NodeType.CONTEXT, NodeType.ENTITY, NodeType.TOPIC, NodeType.SKILL)
+_NOT_CLAIMS = (NodeType.CONTEXT, NodeType.ENTITY, NodeType.TOPIC, NodeType.SKILL,
+               # "I'll let you know" said ten times says nothing about anyone.
+               NodeType.ACTION)
 
 
 def floor_from_env() -> int:
@@ -59,7 +61,8 @@ _NEGATIVE = re.compile(
     r"|quit|gave up|given up|gone off|went off|can ?not|[a-z]+n't|dont|cant)\b")
 #: Negative in form only, or a negation of a negation.
 _TWISTED = re.compile(
-    r"\b(?:(?:can't|cannot|can not) (?:live|do|go|get enough)|don't mind"
+    r"\b(?:(?:can't|cannot|can not) (?:live|do|go|get enough|wait|believe|thank)|don't mind"
+    r"|couldn't (?:agree|be (?:more|happier|prouder))"
     r"|not only|not just|not bad|never (?:tire|get tired|say no)"
     r"|(?:[a-z]+n't|not|never|no longer|stopped) (?:\w+ )?(?:hat|dislik|avoid)(?:e|ed|ing)?"
     # ... or a change that did not happen
@@ -103,6 +106,8 @@ _EMPTY = {
     "longer", "now", "days", "still", "just", "really", "actually", "very", "so",
     "honestly", "well", "yeah", "oh", "please", "up", "off", "ever", "again",
     "too", "also", "always", "never", "can", "will", "would", "what", "much", "lot", "lots", "all",
+    "keep", "see", "let", "get", "make", "take", "know", "think", "feel", "try",
+    "need", "definitely", "something", "thing", "things", "good", "great",
     "dont", "cant", "cannot", "you", "your", "there", "here", "in", "on", "at",
 }
 _WORDS = re.compile(r"[^\W_]+(?:'[^\W_]+)?")
@@ -222,6 +227,8 @@ class Quote:
     means: Meaning = field(compare=False)
     said_at_source: Optional[str] = None
     own: bool = False  # these are the words the claim itself is stored with
+    person: Optional[bool] = True  # who said it: False a model, None unknown
+    runtime: Optional[str] = None
 
     def before(self, other: "Quote") -> Optional[bool]:
         """Was this said before ``other``? None when nothing tells. Inside
@@ -302,6 +309,20 @@ class Observation:
         own = {q.claim_id for q in self.quotes if q.own}
         return {q.claim_id for q in self.quotes
                 if q.text in shown and (q.own or q.claim_id not in own)}
+
+    def needed(self) -> Set[str]:
+        """The claims and conversations this cannot do without: its statement,
+        evidence from as many conversations as it takes to stand, and one
+        quote of each thing said against it. Not every repetition."""
+        keep, seen = [self.statement], {self.statement.conversation}
+        for q in [*self.evidence, *self.corrected]:
+            if len(seen) >= self.floor:
+                break
+            if q.conversation not in seen:
+                keep.append(q)
+                seen.add(q.conversation)
+        keep += {q.means.key: q for q in reversed(self.against)}.values()
+        return {i for q in keep for i in (q.claim_id, q.context_id)}
 
     def text(self) -> str:
         """For a reader that takes only text: their words, our labels."""
@@ -491,7 +512,8 @@ class Observer:
                     live=(ctx.invalidated_at is None
                           and claim.invalidated_at is None),
                     said_at_source=source if at is not None else None,
-                    own=" ".join(claim.content.split()) in text))
+                    own=" ".join(claim.content.split()) in text,
+                    runtime=ctx.origin_runtime))
             if not found:
                 uncounted[reason] = uncounted.get(reason, 0) + 1
         return out, uncounted

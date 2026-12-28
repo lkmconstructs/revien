@@ -235,6 +235,8 @@ March returns Boston; July returns Portland. The superseded fact isn't gone — 
 
 **It can gather what you keep saying.** `revien dream --observe` groups claims you made in several conversations. `revien observations` shows each group as one sentence of yours, how many conversations you said it in, and what you said against it. "I don't drink it any more", said once, leads over ten older mentions. Nothing is reworded and an assistant's repetition does not count. Off by default: [docs/OBSERVATIONS.md](docs/OBSERVATIONS.md).
 
+**It can keep the past to itself.** Under `revien recall-mode facts_only` an assistant is told what is current, and not that it once had it wrong: no superseded statement, no open contradiction, no reprimand, on any route. The history stays stored, behind a token only you hold: [docs/RECALL_POLICY.md](docs/RECALL_POLICY.md).
+
 ---
 
 ## Obsidian: a second corpus, in and out
@@ -341,6 +343,7 @@ Config lives at `~/.revien/config.json`, created on first run. Retrieval is also
 | `REVIEN_RECENCY_WEIGHT` / `_FREQUENCY_WEIGHT` / `_PROXIMITY_WEIGHT` | `0.35 / 0.30 / 0.35` | Three-factor blend |
 | `REVIEN_EXTRACTOR` | `rule` | `ollama` / `openai` / etc. for LLM-based extraction (regex fallback always attached) |
 | `REVIEN_OBSERVATION_FLOOR` | `2` | Separate conversations an observation needs ([docs/OBSERVATIONS.md](docs/OBSERVATIONS.md)) |
+| `REVIEN_RECALL_MODE` | — | `facts_only`: this process returns current facts only ([docs/RECALL_POLICY.md](docs/RECALL_POLICY.md)) |
 | `REVIEN_EXTENSIONS` | — | Comma-separated `package.module:function` list that registers extra node and edge types ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)) |
 | `REVIEN_INGEST_DENY` | — | Comma-separated source IDs that are never captured |
 
