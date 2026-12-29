@@ -12,7 +12,7 @@ Plain word lists, no model, English only. Not a reading of the sentence:
 
 import re
 import unicodedata
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 from revien.graph.normalize import normalize_label
 from revien.graph.schema import NodeType
@@ -30,9 +30,14 @@ _NEGATIVE = re.compile(
     r"\b(?:no longer|not|never|no|none|nothing|nobody|neither|nor|cannot|without"
     r"|dont|cant|wont|doesnt|didnt|isnt|wasnt"
     r"|hat(?:e|es|ed|ing)|dislik(?:e|es|ed|ing)|avoid(?:s|ed|ing)?"
+    r"|(?:detest|loath|despis)e?(?:s|d|ed|ing)?|allergic"
     r"|stop(?:s|ped|ping)?|quit|gave up|given up|refuse[sd]?|used to"
     r"|against|instead of|rather than|hardly|rarely|seldom)\b"
     r"|\b[a-z]+n't\b", re.IGNORECASE)
+#: The ones that all come to a plain no. The others each say something of
+#: their own: "used to love" and "rarely drinks" are not "hates".
+_PLAIN_NO = re.compile(
+    r"(?:not|never|(?:hat|dislik|avoid|refus|detest|loath|despis)[a-z]*)$")
 #: Negative in form only: "don't forget to" is "remember to", "who
 #: doesn't love it" is love.
 _HARMLESS = re.compile(
@@ -40,7 +45,7 @@ _HARMLESS = re.compile(
     r"|who (?:doesn't|wouldn't)|not (?:only|just)|no (?:doubt|problem))\b", re.IGNORECASE)
 _AVERSE = re.compile(
     r"\b(?:hat(?:e|es|ed|ing)|dislik(?:e|es|ed|ing)|avoid(?:s|ed|ing)?"
-    r"|(?:can't|cannot|can not) stand)\b", re.IGNORECASE)
+    r"|(?:detest|loath|despis)e?(?:s|d|ed|ing)?|(?:can't|cannot|can not) stand)\b", re.IGNORECASE)
 _FOND = re.compile(
     r"\b(?:lov(?:e|es|ed|ing)|lik(?:e|es|ed|ing)|enjoy(?:s|ed|ing)?"
     r"|prefer(?:s|red)?|adore[sd]?|always)\b", re.IGNORECASE)
@@ -55,27 +60,16 @@ def _plain(text: str) -> str:
     return (text or "").replace("\u2019", "'")
 
 
+def _turns(text: str) -> List[str]:
+    """The words in ``text`` that turn it round; "don't" and "cannot" as
+    "not"."""
+    found = _NEGATIVE.findall(_HARMLESS.sub(" ", _plain(text).lower()))
+    return ["not" if re.search("n't$|nt$|^cannot$", w) else w for w in found]
+
+
 def negatives(text: str) -> int:
-    """How many words in ``text`` turn it round. A count, not a yes or no:
-    "I don't hate it" (two) is neither "I hate it" (one) nor "I love it"."""
-    return len(_NEGATIVE.findall(_HARMLESS.sub(" ", _plain(text))))
-
-
-def statement(label: str, content: str) -> str:
-    """The words that make the claim: the sentence of ``content`` that holds
-    the label, up to the end of the label's own clause ("dark roast is not to
-    my taste" says it after the topic). What a model wrote after that ("...,
-    but not in the evening") is detail. Where the content does not hold the
-    label, the label if it points somewhere by itself, else the content."""
-    label, content = _plain(label), _plain(content)
-    at = content.lower().find(label.lower()) if label else -1
-    if at < 0:
-        return label if negatives(label) else content
-    start = 0
-    for end in _SENTENCE_END.finditer(content, 0, at):
-        start = end.end()
-    end = _CLAUSE_END.search(content, at + len(label))
-    return content[start:end.start() if end else len(content)]
+    """How many words in ``text`` turn it round."""
+    return len(_turns(text))
 
 
 # ── about whom, or what ───────────────────────────────────────────────────
@@ -92,9 +86,7 @@ _THING = re.compile(
     re.IGNORECASE)
 
 
-def _about(said: str, label: str) -> Optional[str]:
-    at = said.lower().find(_plain(label).lower())
-    lead = said if at < 0 else said[:at]
+def _about(lead: str) -> Optional[str]:
     thing = _THING.search(lead)
     if thing:
         return thing.group(1).lower()
@@ -104,11 +96,38 @@ def _about(said: str, label: str) -> Optional[str]:
     return None
 
 
-def way(label: str, content: str) -> Tuple[int, Optional[str]]:
-    """What a claim says of its topic, coarsely: how often it is turned
-    round, and about whom it is when that is not the speaker."""
-    said = statement(label, content)
-    return negatives(said), _about(said, label)
+def way(label: str, content: str) -> tuple:
+    """What a claim says of its topic, for comparing with another claim about
+    that topic: two that differ here are not the same claim.
+
+    The words that lead up to the label carry the verb, so there one plain no
+    is as good as another ("never use", "avoid"). Any other negative, and two
+    of them ("doesn't hate", "can't live without"), is compared by its words. So is
+    whatever else in the label's sentence holds a negative, since it can turn
+    the claim round ("dark roast is not to my taste") or only narrow it
+    ("likes dark roast without sugar"), and no word list tells which. Detail in
+    a later clause ("..., but not in the evening") is left out, and so is the
+    label: both claims have that."""
+    label, content = _plain(label), _plain(content)
+    at = content.lower().find(label.lower()) if label else -1
+    aside = tail = ""
+    if at < 0:
+        # A label that points somewhere by itself needs no content for it.
+        lead = "" if negatives(label) else content
+    else:
+        start = cut = 0
+        for end in _SENTENCE_END.finditer(content, 0, at):
+            start = cut = end.end()
+        for end in _CLAUSE_END.finditer(content, start, at):
+            cut = end.end()
+        aside, lead = content[start:cut], content[cut:at]
+        end = _CLAUSE_END.search(content, at + len(label))
+        tail = content[at + len(label):end.start() if end else len(content)]
+    turns = _turns(lead)
+    if len(turns) == 1 and _PLAIN_NO.match(turns[0]):
+        turns = ["not"]
+    return (tuple(turns), _about(lead),
+            *(normalize_label(part) if negatives(part) else "" for part in (aside, tail)))
 
 
 def clash(a: str, b: str) -> bool:
