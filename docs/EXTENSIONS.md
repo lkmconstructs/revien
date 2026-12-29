@@ -231,7 +231,7 @@ of columns (`revien/forget/inventory.py`) is unchanged.
 |---|---|
 | Store, `list_nodes(node_type=...)`, keyword search, neighbours | as for any type |
 | Recall | takes part like a fact: found by keyword search and the graph walk, and across extension edges, with the same score. `REVIEN_TYPE_WEIGHTS`, `REVIEN_TYPE_HALF_LIFE_DAYS` and `prefer_types` accept the value like any other. The result's `node_type` is the value. |
-| Ingestion dedup | for nodes an extractor produces: merged into an existing node of the same type with the same or a near-identical label (and, if `REVIEN_SEMANTIC_DEDUP` is on, a close paraphrase), like a fact. `dedup=False` stores every candidate as its own node. |
+| Ingestion dedup | for nodes an extractor produces: merged into an existing node of the same type with the same label or the same words spelled a little differently (and, if `REVIEN_SEMANTIC_DEDUP` is on, a close paraphrase), like a fact. `dedup=False` stores every candidate as its own node. |
 | Forget (`revien forget NODE_ID`, `--wording`) | like a claim of a built-in type: the node is removed and its wording cut from the source it came from; `--wording` cuts the string out of its label and content. |
 | Delete (`revien delete`, `DELETE /v1/nodes/{id}`) | removes the node and its edges and leaves one content-free audit entry, as for any node |
 | Export, import | the value is written to the file. Importing a file that has the type requires the extension to be loaded (see the next section for what happens otherwise). |
