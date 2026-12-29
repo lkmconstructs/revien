@@ -201,10 +201,23 @@ def claim(label, content="", kind=NodeType.PREFERENCE):
      ("dark roast", "The user detests dark roast."), False),
     (("dark roast", "The user hates dark roast."),
      ("dark roast", "The user can't stand dark roast."), True),
+    # ... and what is said no to counts
+    (("dark roast", "I don't mind dark roast."), ("dark roasts", "I hate dark roasts."), False),
+    (("dark roast", "The user doesn't own dark roast."),
+     ("dark roast", "The user doesn't like dark roast."), False),
+    (("dark roast", "The user never drinks dark roast."),
+     ("dark roast", "The user avoids drinking dark roast."), True),
+    (("dark roast", "The user never really liked dark roast."),
+     ("dark roast", "The user dislikes dark roast."), True),
     (("dark roast", "The user hates dark roast."),
      ("dark roast", "When not tired, the user likes dark roast."), False),
     (("dark roast", "The user likes dark roast."),
      ("dark roast", "When not tired, the user likes dark roast."), False),
+    (("dark roast", "The user hates dark roast."),
+     ("dark roast", "In the evening, my sister hates dark roast."), False),
+    # another spelling and a no in what follows: not surely a repeat
+    (("dark roast", "The user likes dark roast."),
+     ("dark roasts", "The user likes dark roasts but can't drink them."), False),
     # what follows the claim is detail
     (("dark roast", "The user likes dark roast in the morning."),
      ("dark roast", "The user likes dark roast."), True),

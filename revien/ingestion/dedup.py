@@ -26,11 +26,11 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
-# Cheap negation-marker detector for nodes that are not claims, and for the
-# semantic layer, where the words differ anyway. Claims are compared by
-# revien/ingestion/stance.py.
+# Cheap negation-marker detector: does either text hold a no at all? Used where
+# labels are not identical (the fuzzy and semantic layers). What a claim says no
+# to is read by revien/ingestion/stance.py.
 _NEGATION_RE = re.compile(
-    r"\b(not|no|never|none|without|nothing|neither|nor)\b|n[o']t\b",
+    r"\b(not|no|never|none|without|nothing|neither|nor)\b|n[o'\u2019]t\b",
     re.IGNORECASE,
 )
 
@@ -385,7 +385,9 @@ class Deduplicator:
         The edit distance only finds the candidates. On its own it merged
         "oat milk" into "soy milk", Friday into Monday and port 8081 into
         8080, so the labels must also hold the same words
-        (stance.same_wording), and a claim must say the same of them.
+        (stance.same_wording), and a claim must say the same of them. Where
+        the labels are not identical, a negative anywhere in one of the two
+        contents, a later clause included, keeps them apart as well.
         """
         matches = self.ops.find_nodes_by_label_fuzzy(
             candidate.label, max_distance=5, min_ratio=0.75
@@ -396,7 +398,6 @@ class Deduplicator:
             match for match in matches
             if match.node_type == candidate.node_type
             and stance.same_wording(match.label, candidate.label)
-            and (_says_the_same(match, candidate)
-                 if candidate.node_type in stance.CLAIM_TYPES else
-                 _has_negation(match.label, match.content) == candidate_negated)
+            and _says_the_same(match, candidate)
+            and _has_negation(match.label, match.content) == candidate_negated
         ], unit_id)

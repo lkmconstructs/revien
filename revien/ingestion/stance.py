@@ -34,10 +34,25 @@ _NEGATIVE = re.compile(
     r"|stop(?:s|ped|ping)?|quit|gave up|given up|refuse[sd]?|used to"
     r"|against|instead of|rather than|hardly|rarely|seldom)\b"
     r"|\b[a-z]+n't\b", re.IGNORECASE)
-#: The ones that all come to a plain no. The others each say something of
-#: their own: "used to love" and "rarely drinks" are not "hates".
-_PLAIN_NO = re.compile(
-    r"(?:not|never|(?:hat|dislik|avoid|refus|detest|loath|despis)[a-z]*)$")
+#: What a negative may be exchanged for. Nothing else is: "don't mind",
+#: "used to love" and "rarely drinks" each say something of their own.
+_SAME_NO = {
+    **dict.fromkeys(("not like", "not love", "not enjoy", "not stand", "hate",
+                     "dislike", "detest", "loathe", "despise"), "dislike"),
+    "avoid": "not use",
+}
+_VERBS = {w: verb for verb, forms in {
+    "not": "never cannot", "like": "likes liked liking", "love": "loves loved loving",
+    "enjoy": "enjoys enjoyed enjoying", "use": "uses used using",
+    "want": "wants wanted wanting", "drink": "drinks drank drinking",
+    "eat": "eats ate eating", "buy": "buys bought buying",
+    "hate": "hates hated hating", "dislike": "dislikes disliked disliking",
+    "detest": "detests detested", "loathe": "loathes loathed", "despise": "despises despised",
+    "avoid": "avoids avoided avoiding", "stop": "stops stopped stopping",
+}.items() for w in forms.split()}
+#: Words between the no and its verb that change nothing.
+_WEAK = {"a", "an", "the", "my", "our", "really", "actually", "even", "ever",
+         "particularly", "just", "very", "that", "much"}
 #: Negative in form only: "don't forget to" is "remember to", "who
 #: doesn't love it" is love.
 _HARMLESS = re.compile(
@@ -60,16 +75,25 @@ def _plain(text: str) -> str:
     return (text or "").replace("\u2019", "'")
 
 
-def _turns(text: str) -> List[str]:
-    """The words in ``text`` that turn it round; "don't" and "cannot" as
-    "not"."""
-    found = _NEGATIVE.findall(_HARMLESS.sub(" ", _plain(text).lower()))
-    return ["not" if re.search("n't$|nt$|^cannot$", w) else w for w in found]
-
-
 def negatives(text: str) -> int:
     """How many words in ``text`` turn it round."""
-    return len(_turns(text))
+    return len(_NEGATIVE.findall(_HARMLESS.sub(" ", _plain(text))))
+
+
+def _refusal(lead: str) -> str:
+    """What the words before the topic say no with, from the first negative
+    on: "I really don't like" and "hates" are both "dislike", "I don't mind"
+    is "not mind". Empty when they say no such thing."""
+    lead = _HARMLESS.sub(" ", _plain(lead)).lower()
+    first = _NEGATIVE.search(lead)
+    if first is None:
+        return ""
+    words = re.sub(r"\b(?:[a-z]+n't|(?:do|ca|wo|does|did|is|was)nt)\b", "not",
+                   lead[first.start():])
+    said = [_VERBS.get(w, w) for w in re.findall(r"[^\W_]+", words) if w not in _WEAK]
+    if said[0] == "avoid" and len(said) > 1:
+        said[0] = "not"  # "avoid drinking" is "never drink"
+    return _SAME_NO.get(" ".join(said), " ".join(said))
 
 
 # ── about whom, or what ───────────────────────────────────────────────────
@@ -100,14 +124,13 @@ def way(label: str, content: str) -> tuple:
     """What a claim says of its topic, for comparing with another claim about
     that topic: two that differ here are not the same claim.
 
-    The words that lead up to the label carry the verb, so there one plain no
-    is as good as another ("never use", "avoid"). Any other negative, and two
-    of them ("doesn't hate", "can't live without"), is compared by its words. So is
-    whatever else in the label's sentence holds a negative, since it can turn
-    the claim round ("dark roast is not to my taste") or only narrow it
-    ("likes dark roast without sugar"), and no word list tells which. Detail in
-    a later clause ("..., but not in the evening") is left out, and so is the
-    label: both claims have that."""
+    The words that lead up to the label carry the verb. Where they say no, it
+    counts what they say no to (_refusal). Whatever else in the label's
+    sentence holds a negative is compared word for word, since it can turn the
+    claim round ("dark roast is not to my taste") or only narrow it ("likes
+    dark roast without sugar"), and no word list tells which. Detail in a later
+    clause ("..., but not in the evening") is left out, and so is the label:
+    both claims have that."""
     label, content = _plain(label), _plain(content)
     at = content.lower().find(label.lower()) if label else -1
     aside = tail = ""
@@ -123,10 +146,7 @@ def way(label: str, content: str) -> tuple:
         aside, lead = content[start:cut], content[cut:at]
         end = _CLAUSE_END.search(content, at + len(label))
         tail = content[at + len(label):end.start() if end else len(content)]
-    turns = _turns(lead)
-    if len(turns) == 1 and _PLAIN_NO.match(turns[0]):
-        turns = ["not"]
-    return (tuple(turns), _about(lead),
+    return (_refusal(lead), _about(lead),
             *(normalize_label(part) if negatives(part) else "" for part in (aside, tail)))
 
 
