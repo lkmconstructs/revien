@@ -333,3 +333,29 @@ class TestFaces:
         assert "Nice day" not in run()
         assert "Nice day" in run("--around", "10")
         assert "Nice day" in run("--around", "10", "--json-output")
+
+    def test_cli_shows_lines_no_result_stands_beside(self, m):
+        from click.testing import CliRunner
+        from revien.cli import main
+        m.session((USER, "where did we put the kiln fuse"), (ASSISTANT, "behind the tins"))
+        run = lambda q, *a: CliRunner().invoke(
+            main, ["recall", q, "--db", str(m.store.db_path), *a]).output
+        nothing = "No memories found for that query.\n"
+        assert m.ask(query="kiln fuse").results == []
+        shown = run("kiln fuse", "--around", "10")
+        assert "where did we put the kiln fuse" in shown and "behind the tins" in shown
+        assert nothing not in shown
+        assert "Found 0" not in shown and "Said around it" not in shown
+        assert "No memories found, but these lines match" in shown
+        assert run("kiln fuse") == nothing
+        assert run("zeppelin", "--around", "10") == nothing
+
+    def test_cli_says_which_lines_stand_beside_a_result(self, m):
+        from click.testing import CliRunner
+        from revien.cli import main
+        m.session((USER, LOVES), (USER, "Nice day"))
+        m.session((USER, "a dark kiln"), key="s2")
+        shown = CliRunner().invoke(main, [
+            "recall", "dark roast", "--db", str(m.store.db_path), "--around", "10"]).output
+        beside, matching = shown.index("Said around it ("), shown.index("Matching lines (")
+        assert shown.index("Nice day") > beside and shown.index("a dark kiln") > matching

@@ -702,12 +702,14 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
             }
             click.echo(json.dumps(output, indent=2))
         else:
-            if not response.results:
+            if not response.results and not response.passages:
                 click.echo("No memories found for that query.")
                 return
 
             click.echo(f"\nQuery: {query}")
-            click.echo(f"Found {len(response.results)} results "
+            found = (f"Found {len(response.results)} results" if response.results
+                     else "No memories found, but these lines match")
+            click.echo(f"{found} "
                        f"({response.retrieval_time_ms:.1f}ms, "
                        f"{response.nodes_examined} nodes examined)\n")
 
@@ -731,7 +733,8 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
 
             for p in response.passages or ():
                 said = said_date(p.to_dict()["recorded_at"], p.recorded_at_source) or "-"
-                click.echo(f"  Said around it ({said}):")
+                what = "Said around it" if p.around else "Matching lines"
+                click.echo(f"  {what} ({said}):")
                 click.echo("      " + p.text.replace("\n", "\n      ") + "\n")
 
             if response.skill_proposals:
