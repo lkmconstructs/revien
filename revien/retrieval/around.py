@@ -17,7 +17,7 @@ a forget, an archive or an edit changes it at once.
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from revien.graph.schema import Node, NodeType
 
@@ -60,6 +60,9 @@ class Surroundings:
         self._contexts: Dict[str, Node] = {}
         self._lines: Dict[str, List[Tuple[int, str]]] = {}
         self._beside: Dict[Tuple[str, bool], Optional[Node]] = {}
+        #: Stored messages of several lines that are results themselves. Their
+        #: text is whole there, so no passage says it again.
+        self._whole: Set[str] = set()
 
     def passages(self, node_ids: List[str], room: int) -> List[Passage]:
         """Up to ``room`` lines around these results, best result first."""
@@ -97,14 +100,15 @@ class Surroundings:
                       NodeType.CONTEXT, NodeType.ENTITY, NodeType.TOPIC, NodeType.SKILL)]
         said = self.store.said_bulk(claims)
         joined = self.store.contexts_of(claims)
+        self._whole = {i for i, n in nodes.items() if n.node_type is NodeType.CONTEXT
+                       and "\n" in n.content.strip()}
         out: Dict[str, List[Tuple[Node, int]]] = {}
         for i in node_ids:
             node = nodes.get(i)
             if node is None:
                 continue
             if node.node_type is NodeType.CONTEXT:
-                # Already whole in the results: only what is beside it is new.
-                found = [(node, 0)] if "\n" not in node.content.strip() else []
+                found = [(node, 0)]
             elif i in said:
                 places = {r["context_id"]: r["from_char"] for r in said[i]
                           if r["from_char"] is not None}
@@ -168,6 +172,8 @@ class Surroundings:
             if ctx is None:
                 return None
             ctx_id = ctx.node_id
+            if ctx_id in self._whole:        # its own surroundings go on from there
+                return None
             lines = self._text_lines(ctx_id)
             if lines:
                 return ctx_id, 0 if forward else len(lines) - 1
@@ -192,10 +198,14 @@ class Surroundings:
         return self._beside[key]
 
     def _window(self, here: Place, after: Dict[Place, Place]) -> List[Place]:
-        """The line and those around it, nearest first."""
-        if not self._text_lines(here[0]):
+        """The line and those around it, nearest first. In a message that is
+        whole in the results: only the lines before and after the message."""
+        lines = self._text_lines(here[0])
+        if not lines:
             return []
         out, back, on = [here], here, here
+        if here[0] in self._whole:
+            out, back, on = [], (here[0], 0), (here[0], len(lines) - 1)
         for _ in range(REACH):
             if back is not None:
                 before = self._step(back, False)

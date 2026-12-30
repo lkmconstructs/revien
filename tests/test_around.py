@@ -140,6 +140,32 @@ class TestMessageByMessage:
         (found,) = around_module.Surroundings(m.store).passages([first], 25)
         assert found.text == "The kiln is broken again\nTry the blue fuse"
 
+    def test_a_recalled_message_of_several_lines_brings_them_too(self, m):
+        """Its own lines are whole in the results, so they are not said twice,
+        and what came before and after is not joined up as if they were."""
+        m.turn(1, "What went wrong?", who=ASSISTANT)
+        mid = m.turn(2, "The kiln is broken\n\nit smells of smoke\nand hums")
+        m.turn(3, "Try the blue fuse", who=ASSISTANT)
+        found = around_module.Surroundings(m.store).passages([mid], 25)
+        assert [p.text for p in found] == ["What went wrong?", "Try the blue fuse"]
+        assert all(p.around == [mid] for p in found)
+
+    def test_nothing_else_repeats_a_recalled_message(self, m):
+        """Not a claim taken from it, and not a find in the message before."""
+        first = m.turn(1, "What went wrong?", who=ASSISTANT)
+        mid = m.turn(2, "It is all fine\n" + LOVES + "\nand it hums")
+        m.turn(3, "Try the blue fuse", who=ASSISTANT)
+        results = m.engine.recall("dark roast", now=DAY0, around=25, include_context=True)
+        ids = [r.node_id for r in results.results]
+        assert mid in ids and len(ids) > 1
+        for asked in (ids, [first, mid], [mid, first]):
+            text = [p.text for p in around_module.Surroundings(m.store).passages(asked, 25)]
+            assert sorted(text) == ["Try the blue fuse", "What went wrong?"]
+
+    def test_a_message_of_several_lines_with_nothing_beside_it(self, m):
+        only = m.turn(1, "one\ntwo")
+        assert around_module.Surroundings(m.store).passages([only], 25) == []
+
 
 class TestWhatStaysOut:
     def test_no_line_is_dropped_for_how_it_sounds(self, m):

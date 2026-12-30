@@ -19,6 +19,8 @@ Each passage has `text`, `around` (the results it surrounds), `context_ids` (the
 
 The best result goes first: its own line, then up to six lines either side, nearest first, within the same conversation. Then the next result, until the lines run out. Finds that stand close together share one passage, and no line comes twice. A result's own line is part of its passage, so the passage reads as it was said.
 
+A stored message of several lines that is itself a result (`include_context`) is already whole there, so its lines are not repeated: the lines before it and the lines after it come as two passages.
+
 A conversation can be stored as one text (Claude Code, Codex, imports) or as one capture per message with the same `session_key`. Both work. Messages count as one conversation only when the session key, the runtime and the project all match.
 
 A line over 600 characters is cut around the find, with `...` where it was cut.
