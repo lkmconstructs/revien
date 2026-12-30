@@ -7,6 +7,7 @@ All notable changes to Revien are documented here. Format follows
 
 ### Added: the conversation around a find
 - `around` on `/v1/recall`, `RetrievalEngine.recall()` and the MCP recall tool, and `revien recall --around N`, also return up to N lines of the stored conversations around the results, word for word, in `passages`. Off by default, and without it recall and every response are unchanged. The results are the same with it.
+- Also searches the stored lines themselves by the words of the question, because most of what is said never becomes a claim. Half the lines go to finds with their surroundings, half to more finds. Nothing is indexed or copied.
 - Works for a session stored as one text and for a chat captured message by message under one session key.
 - Leaves out archived conversations and those a source filter or `as_of` excludes. Under `facts_only` it needs the owner's token.
 - Rules and limits: `docs/AROUND.md`. Tests: `tests/test_around.py`.

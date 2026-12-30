@@ -10,33 +10,64 @@ text has its neighbours above and below in that text. A chat captured one
 message at a time has them in the stored messages before and after it with the
 same session key. Reading runs from one into the other.
 
+Most of what is said never becomes a claim, and a line no claim was taken from
+has no result to stand beside. So the lines themselves are searched too, by the
+words of the question.
+
 Everything is read from the store when it is asked for and nothing is kept, so
 a forget, an archive or an edit changes it at once.
 """
 
+import math
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, List, Optional, Set, Tuple
 
 from revien.graph.schema import Node, NodeType
+from revien.retrieval.bm25 import tokenize
 
 #: Lines read either side of a find.
 REACH = 6
 #: A longer line (a pasted log, a long reply) is cut around the find.
 LINE_CHARS = 600
+#: The share of the lines that goes to finds with what surrounds them. The rest
+#: goes to more finds, one line each.
+SURROUNDED = 0.5
+#: Lines looked at closely in one search by words.
+CLOSE_LOOKS = 20_000
 #: The most lines one recall may ask for.
 AROUND_MAX = 100
 
 #: (stored conversation, line number in its text)
 Place = Tuple[str, int]
+#: A place to start from: the result said there (None: a line found by its
+#: words), the stored conversation, the character.
+Seed = Tuple[Optional[str], Node, int]
+
+_ENDINGS = ("ing", "ed", "es", "s")
+
+
+def _lower(text: str) -> str:
+    """Lower case with every letter in its place: a few grow when lowered."""
+    low = text.lower()
+    return low if len(low) == len(text) else "".join(
+        c.lower() if len(c.lower()) == 1 else c for c in text)
+
+
+def _stem(word: str) -> str:
+    for end in _ENDINGS:
+        if word.endswith(end) and len(word) - len(end) >= 3:
+            return word[:-len(end)]
+    return word
 
 
 @dataclass
 class Passage:
     """Neighbouring lines of one conversation, in the order they were said."""
     text: str
-    #: The results these lines surround.
+    #: The results these lines surround. Empty: found by the words of the question.
     around: List[str]
     context_ids: List[str]
     recorded_at: Optional[datetime]
@@ -64,29 +95,153 @@ class Surroundings:
         #: text is whole there, so no passage says it again.
         self._whole: Set[str] = set()
 
-    def passages(self, node_ids: List[str], room: int) -> List[Passage]:
-        """Up to ``room`` lines around these results, best result first."""
+    def passages(self, node_ids: List[str], room: int, query: str = "") -> List[Passage]:
+        """Up to ``room`` lines: around these results, and around the lines
+        that have the words of ``query``. Best first."""
         homes = self._homes(node_ids)
+        said = [(i, *homes[i][0]) for i in node_ids if i in homes]
+        seeds = self._take_turns(self._found_by_words(query, room), said)
         order: List[Place] = []              # as chosen
         whose: Dict[Place, List[str]] = {}
         after: Dict[Place, Place] = {}       # each line's next one, where read
         centre: Dict[Place, int] = {}
-        for node_id in node_ids:
+
+        def choose(places, node_id, limit):
+            for place in places:
+                if place not in whose:
+                    if len(order) >= limit:
+                        continue
+                    order.append(place)
+                    whose[place] = []
+                if node_id and node_id not in whose[place]:
+                    whose[place].append(node_id)
+
+        starts, in_results = [], set()
+        for node_id, ctx, at in seeds:
+            here = (ctx.node_id, self._line_at(ctx, at))
+            centre.setdefault(here, at)
+            starts.append((node_id, here))
+            if node_id == ctx.node_id:       # the result is this very line
+                in_results.add(here)
+
+        def surround(limit):
+            for node_id, here in starts:
+                if len(order) >= limit:
+                    return
+                choose(self._window(here, after), node_id, limit)
+
+        surround(math.ceil(room * SURROUNDED))
+        for node_id, here in starts:
             if len(order) >= room:
                 break
-            for ctx, at in homes.get(node_id, ()):
-                here = (ctx.node_id, self._line_at(ctx, at))
-                centre.setdefault(here, at)
-                window = self._window(here, after)
-                for place in window:
-                    if place not in whose:
-                        if len(order) >= room:
-                            continue
-                        order.append(place)
-                        whose[place] = []
-                    if node_id not in whose[place]:
-                        whose[place].append(node_id)
+            if here not in in_results and here[0] not in self._whole:
+                self._window(here, after, reach=1)      # joins it to a chosen neighbour
+                choose([here], node_id, room)
+        surround(room)
         return self._put_together(order, whose, after, centre)
+
+    @staticmethod
+    def _take_turns(a: List[Seed], b: List[Seed]) -> List[Seed]:
+        return [x for i in range(max(len(a), len(b))) for x in (*a[i:i + 1], *b[i:i + 1])]
+
+    # ── lines found by their words ─
+
+    def _found_by_words(self, query: str, room: int) -> List[Seed]:
+        """The ``room`` best lines of all stored conversations by Okapi BM25,
+        with the endings of a word ("moved", "moving") set aside."""
+        stems = list(dict.fromkeys(
+            _stem(w) for w in tokenize(query) if len(w) > 1 or w.isdigit()))
+        if not stems:
+            return []
+        # First how often each word stands anywhere, which is quick. Then a
+        # close look at the lines holding the rarer ones: a word on every
+        # other line says little, and only adds to a line already found.
+        lines = letters = 0
+        times = dict.fromkeys(stems, 0)
+        holding: Dict[str, Dict[str, int]] = {w: {} for w in stems}
+
+        def count(ctx_id: str, text: str) -> None:
+            nonlocal lines, letters
+            lines += text.count("\n") + 1
+            letters += len(text)
+            low = _lower(text)
+            for word in stems:
+                n = low.count(word)
+                if n:
+                    times[word] += n
+                    holding[word][ctx_id] = n
+
+        self.store.each_context_text(count, self.sources)
+        leading, looked = [], 0
+        for word in sorted((w for w in stems if times[w]), key=times.get):
+            if leading and looked + times[word] > CLOSE_LOOKS:
+                break
+            leading.append(word)
+            looked += times[word]
+        if not leading:
+            return []
+        where = set().union(*(holding[w] for w in leading))
+        partial = looked > CLOSE_LOOKS
+        if partial:                  # only words that are everywhere: newest first
+            where, looked = set(), 0
+            for ctx_id, n in reversed(holding[leading[0]].items()):
+                if where and looked + n > CLOSE_LOOKS:
+                    break
+                where.add(ctx_id)
+                looked += n
+        words = re.compile(r"\b(%s)(?:%s)?\b" % (
+            "|".join(map(re.escape, sorted(stems, key=len, reverse=True))),
+            "|".join(_ENDINGS)), re.IGNORECASE)
+        hits: Dict[Tuple[str, int], List] = {}   # (conversation, start of line)
+
+        def look(ctx_id: str, text: str) -> None:
+            if ctx_id not in where or ctx_id in self._whole:
+                return
+            low, starts = _lower(text), {}
+            for word in leading:
+                at = low.find(word)
+                while at >= 0:
+                    end = text.find("\n", at)
+                    end = len(text) if end < 0 else end
+                    starts[text.rfind("\n", 0, at) + 1] = end
+                    at = low.find(word, end)
+            for start in sorted(starts):
+                end, first, counts = starts[start], None, {}
+                for m in words.finditer(text[start:end]):
+                    first = m.start() if first is None else first
+                    word = m.group(1).lower()
+                    counts[word] = counts.get(word, 0) + 1
+                if counts:
+                    hits[ctx_id, start] = [start + first, end - start, counts]
+
+        self.store.each_context_text(look, self.sources)
+        having: Dict[str, int] = {}
+        for _, _, counts in hits.values():
+            for word in counts:
+                having[word] = having.get(word, 0) + 1
+        for word in having:
+            if word in times and (word not in leading or partial):   # not every line was looked at
+                having[word] = min(lines, times[word])
+        rare = {w: math.log(1 + (lines - n + 0.5) / (n + 0.5)) for w, n in having.items()}
+        usual = max(1.0, letters / lines)
+
+        def score(hit) -> float:
+            _, long, counts = hit
+            damp = 1.2 * (0.25 + 0.75 * long / usual)
+            return sum(rare[w] * n * 2.2 / (n + damp) for w, n in counts.items())
+
+        ranked = sorted(hits, key=lambda k: -score(hits[k]))   # ties: as stored
+        out: List[Seed] = []
+        for i in range(0, len(ranked), 200):
+            nodes = self.store.get_nodes_bulk({c for c, _ in ranked[i:i + 200]})
+            for key in ranked[i:i + 200]:
+                ctx = nodes.get(key[0])
+                if ctx is not None and self._may_show(ctx):
+                    ctx = self._contexts.setdefault(ctx.node_id, ctx)
+                    out.append((None, ctx, hits[key][0]))
+                    if len(out) >= room:
+                        return out
+        return out
 
     # ── where a result was said ─
 
@@ -197,7 +352,8 @@ class Surroundings:
             self._beside[key] = other
         return self._beside[key]
 
-    def _window(self, here: Place, after: Dict[Place, Place]) -> List[Place]:
+    def _window(self, here: Place, after: Dict[Place, Place],
+                reach: int = REACH) -> List[Place]:
         """The line and those around it, nearest first. In a message that is
         whole in the results: only the lines before and after the message."""
         lines = self._text_lines(here[0])
@@ -206,7 +362,7 @@ class Surroundings:
         out, back, on = [here], here, here
         if here[0] in self._whole:
             out, back, on = [], (here[0], 0), (here[0], len(lines) - 1)
-        for _ in range(REACH):
+        for _ in range(reach):
             if back is not None:
                 before = self._step(back, False)
                 if before is not None:

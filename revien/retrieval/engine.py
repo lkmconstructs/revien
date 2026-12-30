@@ -469,7 +469,8 @@ class RetrievalEngine:
         says what stands now.
 
         around: also hand over up to this many lines of the stored
-        conversations around the results, word for word, in
+        conversations, word for word: around the results, and around lines
+        that have the words of the query. In
         ``response.passages`` (docs/AROUND.md). The results are the same
         with it as without it. 0 (default): nothing extra is read.
 
@@ -1112,7 +1113,7 @@ class RetrievalEngine:
 
             passages = Surroundings(
                 self.store, source_filter, as_of,
-            ).passages([r.node_id for r in top_results], min(around, AROUND_MAX))
+            ).passages([r.node_id for r in top_results], min(around, AROUND_MAX), query)
 
         # 6. Touch retrieved nodes (update access tracking). Env-gated
         # (REVIEN_TOUCH_ON_RECALL=0 disables) because this is the frequency

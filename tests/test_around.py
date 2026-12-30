@@ -167,6 +167,105 @@ class TestMessageByMessage:
         assert around_module.Surroundings(m.store).passages([only], 25) == []
 
 
+KILN = "the blue fuse for the kiln is behind the paint tins"
+
+
+class TestLinesFoundByTheirWords:
+    """Lines no claim was ever taken from."""
+
+    def test_such_a_line_is_found_with_its_neighbours(self, m):
+        m.session((USER, "where did we put that thing"), (ASSISTANT, KILN), (USER, "ah right"))
+        (found,) = m.ask(query="kiln fuse").passages
+        assert found.text == ("User: where did we put that thing\nAssistant: " + KILN
+                              + "\nUser: ah right")
+
+    def test_in_a_chat_captured_message_by_message(self, m):
+        m.turn(1, "where did we put that thing")
+        m.turn(2, KILN, who=ASSISTANT)
+        assert KILN in m.text(query="kiln fuse")
+
+    def test_other_endings_of_a_word(self, m):
+        m.session((USER, "nana moved to the coast"), *filler(3))
+        assert "nana moved" in m.text(query="who is moving")
+
+    def test_only_whole_words(self, m):
+        m.session((USER, "her career took off"), *filler(3))
+        assert "career" not in m.text(query="car")
+
+    def test_the_rare_word_counts_for_more(self, m):
+        m.session(*[(USER, f"garden garden notes {i}") for i in range(30)],
+                  (USER, "garden heliotrope"))
+        assert "heliotrope" in m.text(1, query="garden heliotrope")
+
+    @pytest.mark.parametrize("query", ["what is it", "???", "c++ (.*[", "\\"])
+    def test_a_question_without_usable_words(self, m, query):
+        m.session((USER, "nothing to see"), *filler(3))
+        assert "nothing to see" not in m.text(query=query)
+
+    def test_a_recalled_message_is_not_handed_over_alone_again(self, m):
+        a = m.turn(1, "kiln one", key="a")
+        m.turn(1, "kiln two", key="b")
+        s = around_module.Surroundings(m.store)
+        both = [p.text for p in s.passages([a], 25, "kiln")]
+        assert sorted(both) == ["kiln one", "kiln two"]
+        assert len([p for p in s.passages([a], 2, "kiln") if p.text == "kiln one"]) <= 1
+
+    @pytest.mark.parametrize("room", [1, 2, 3, 25])
+    def test_a_recalled_message_of_several_lines_is_not_searched_again(self, m, room):
+        """It is whole in the results. Its words must not bring it back line by
+        line, nor use up the room of finds elsewhere."""
+        m.turn(1, "What went wrong?", who=ASSISTANT)
+        mid = m.turn(2, "\n".join([LOVES, *(f"kiln note {i}" for i in range(30))]))
+        m.turn(3, "Try the blue fuse", who=ASSISTANT)
+        m.turn(1, "an older kiln", key="b")
+        claim = next(r.node_id for r in m.ask().results)
+        s = around_module.Surroundings(m.store)
+        text = [p.text for p in s.passages([mid, claim], room, "kiln dark roast")]
+        assert text[0] == "an older kiln"
+        assert set(text) <= {"an older kiln", "What went wrong?", "Try the blue fuse"}
+        assert len(text) == min(room, 3)
+
+    def test_half_the_room_is_for_more_finds(self, m):
+        for i in range(12):
+            m.session(*filler(8), (USER, f"kiln number {i}"), *filler(8), key=f"k{i}")
+        assert m.text(12, query="kiln").count("kiln number") >= 6
+
+    def test_with_little_time_the_rarer_word_leads(self, m, monkeypatch):
+        m.session(*[(USER, f"garden notes {i}") for i in range(30)], (USER, "a heliotrope garden"),
+                  (USER, "one more heliotrope"))
+        whole = m.text(1, query="garden heliotrope")
+        monkeypatch.setattr(around_module, "CLOSE_LOOKS", 3)
+        assert m.text(1, query="garden heliotrope") == whole == "User: a heliotrope garden"
+        assert "garden" in m.text(1, query="garden")
+
+    def test_a_word_that_is_everywhere_is_looked_for_in_the_newest(self, m, monkeypatch):
+        for i in range(6):
+            m.session(*[(USER, f"garden notes {i} {j}") for j in range(4)], key=f"g{i}")
+        monkeypatch.setattr(around_module, "CLOSE_LOOKS", 5)
+        text = m.text(4, query="garden")
+        assert "garden notes 5" in text and "garden notes 0" not in text
+
+    def test_letters_that_grow_when_lowered_move_nothing(self, m):
+        m.session((USER, "\u0130" * 40), (USER, KILN), (USER, "tail"))
+        assert KILN in m.text(1, query="kiln")
+
+    def test_what_may_not_be_shown_is_not_found(self, m):
+        from revien.graph.archive import ConversationArchive
+        gone = m.turn(1, KILN, key="gone")
+        m.turn(600, "kiln news of later", key="late")
+        m.turn(2, "kiln of another program", key="else", runtime="hermes")
+        ConversationArchive(m.store, m.ops).archive(gone)
+        assert "paint tins" not in m.text(query="kiln")
+        assert "later" not in m.text(query="kiln", as_of=DAY0 + timedelta(minutes=5))
+        assert "another program" not in m.text(query="kiln", source="ollama")
+
+    def test_forgotten_words_cannot_be_searched(self, m):
+        node = m.turn(1, KILN)
+        assert KILN in m.text(query="kiln")
+        m.store.update_node(node, content="nothing here now")
+        assert m.text(query="kiln") == ""
+
+
 class TestWhatStaysOut:
     def test_no_line_is_dropped_for_how_it_sounds(self, m):
         m.session((USER, LOVES), (USER, "You can always count on me for support!"),
@@ -234,3 +333,29 @@ class TestFaces:
         assert "Nice day" not in run()
         assert "Nice day" in run("--around", "10")
         assert "Nice day" in run("--around", "10", "--json-output")
+
+    def test_cli_shows_lines_no_result_stands_beside(self, m):
+        from click.testing import CliRunner
+        from revien.cli import main
+        m.session((USER, "where did we put the kiln fuse"), (ASSISTANT, "behind the tins"))
+        run = lambda q, *a: CliRunner().invoke(
+            main, ["recall", q, "--db", str(m.store.db_path), *a]).output
+        nothing = "No memories found for that query.\n"
+        assert m.ask(query="kiln fuse").results == []
+        shown = run("kiln fuse", "--around", "10")
+        assert "where did we put the kiln fuse" in shown and "behind the tins" in shown
+        assert nothing not in shown
+        assert "Found 0" not in shown and "Said around it" not in shown
+        assert "No memories found, but these lines match" in shown
+        assert run("kiln fuse") == nothing
+        assert run("zeppelin", "--around", "10") == nothing
+
+    def test_cli_says_which_lines_stand_beside_a_result(self, m):
+        from click.testing import CliRunner
+        from revien.cli import main
+        m.session((USER, LOVES), (USER, "Nice day"))
+        m.session((USER, "a dark kiln"), key="s2")
+        shown = CliRunner().invoke(main, [
+            "recall", "dark roast", "--db", str(m.store.db_path), "--around", "10"]).output
+        beside, matching = shown.index("Said around it ("), shown.index("Matching lines (")
+        assert shown.index("Nice day") > beside and shown.index("a dark kiln") > matching
