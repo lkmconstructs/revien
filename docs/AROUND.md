@@ -29,6 +29,8 @@ Finds that stand close together share one passage, and no line comes twice. A fi
 
 The search by words is Okapi BM25 over every live stored line: a rare word counts for more, "moved" and "moving" are the same word, and a long line gets no advantage. It is read from the stored conversations each time. There is no index and no second copy, so a forget has nothing more to find. In a store of 100 MB it takes about a second; in a chat of a few hundred messages, about a hundredth of one.
 
+A stored message of several lines that is itself a result (`include_context`) is already whole there, so its lines are not repeated: the lines before it and the lines after it come as two passages.
+
 A conversation can be stored as one text (Claude Code, Codex, imports) or as one capture per message with the same `session_key`. Both work. Messages count as one conversation only when the session key, the runtime and the project all match.
 
 A line over 600 characters is cut around the find, with `...` where it was cut.
