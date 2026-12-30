@@ -570,8 +570,8 @@ def recall_mode(mode: Optional[str], assistant_names: tuple, person_names: tuple
               help="Gather what you said in several conversations into one "
                    "result, in your own words (see 'revien observations')")
 @click.option("--around", type=click.IntRange(0, 100), default=0,
-              help="Also show up to this many lines of the conversations "
-                   "around the results, word for word")
+              help="Also show up to this many lines of what was said, word "
+                   "for word: around the results, and lines matching the query")
 @click.option("--review", is_flag=True,
               help="Say how each result stands (current, superseded, "
                    "unsettled, reprimand) and which words decided that")

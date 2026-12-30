@@ -117,6 +117,19 @@ class ObservationStoreMixin:
             "AND node_type NOT IN ('context','entity','topic','skill')").fetchall()
 
     @_locked
+    def each_context_text(self, look, sources: Optional[List[str]] = None) -> None:
+        """Call ``look(id, text)`` for every live stored conversation, one at
+        a time, in the order they were stored."""
+        where, args = "", []
+        if sources is not None:
+            where = f" AND origin_runtime IN ({','.join('?' * len(sources))})"
+            args = list(sources)
+        for row in self._get_conn().execute(
+                "SELECT node_id, content FROM nodes WHERE node_type = 'context' "
+                f"AND invalidated_at IS NULL{where} ORDER BY rowid", args):
+            look(row[0], row[1] or "")
+
+    @_locked
     def contexts_of(self, claim_ids: Iterable[str]) -> Dict[str, List]:
         """{claim id: the stored conversations an edge joins it to}."""
         ids = list(claim_ids)

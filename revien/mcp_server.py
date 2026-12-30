@@ -176,7 +176,8 @@ def _build_server(engine: Any, pipeline: Any) -> "FastMCP":
                 they mean is for you to judge. Do not store your reading of
                 them as something the user said.
             around: Also return up to this many lines (max 100) of the
-                conversations around the results, word for word, in
+                stored conversations, word for word: around the results,
+                and lines that match the words of the query. They come in
                 "passages". Use 25 when an answer needs more than the
                 single facts: what led to it, what was said next. It is
                 what was said then; the results say what holds now.
