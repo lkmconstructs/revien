@@ -235,6 +235,8 @@ March returns Boston; July returns Portland. The superseded fact isn't gone — 
 
 **It can gather what you keep saying.** `revien dream --observe` groups claims you made in several conversations. `revien observations` shows each group as one sentence of yours, how many conversations you said it in, and what you said against it. "I don't drink it any more", said once, leads over ten older mentions. Nothing is reworded and an assistant's repetition does not count. Off by default: [docs/OBSERVATIONS.md](docs/OBSERVATIONS.md).
 
+**It can show what was said around a find.** `revien recall "..." --around 25` adds the lines before and after each result, word for word, so an answer comes with its question. Off by default: [docs/AROUND.md](docs/AROUND.md).
+
 **It can keep the past to itself.** Under `revien recall-mode facts_only` an assistant is told what is current, and not that it once had it wrong: no superseded statement, no open contradiction, no reprimand, on any route. The history stays stored, behind a token only you hold: [docs/RECALL_POLICY.md](docs/RECALL_POLICY.md).
 
 ---

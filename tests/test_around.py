@@ -1,0 +1,210 @@
+"""The conversation around what recall found (docs/AROUND.md)."""
+
+from datetime import timedelta
+
+import pytest
+
+from revien.ingestion.pipeline import IngestionInput
+from revien.ingestion.spoken import ASSISTANT, USER, compose, said_by
+from revien.recall_policy import FACTS_ONLY, OwnerOnly, set_policy
+from revien.retrieval import around as around_module
+from revien.retrieval.engine import RetrievalEngine
+from revien.validation import ValidationError, validate_recall
+from tests.test_observations import DAY0, Memory
+
+LOVES = "I love dark roast."
+
+
+class Talk(Memory):
+    def __init__(self, path):
+        super().__init__(path)
+        self.engine = RetrievalEngine(self.store)
+        self.engine.touch_on_recall = False
+
+    def session(self, *lines, key="s1", **kw):
+        """One conversation kept as one text."""
+        text = compose((f"{who.capitalize()}: ", x, who) for who, x in lines)
+        return self.pipeline.ingest(IngestionInput(
+            source_id=key, content=text, ingest_key=key, session_key=key,
+            timestamp=DAY0, **kw)).context_node_id
+
+    def turn(self, n, text, key="chat", runtime="ollama", who=USER, **kw):
+        """One message of a chat captured message by message."""
+        return self.pipeline.ingest(IngestionInput(
+            source_id=f"{key}-{n}", content=said_by(who, text), session_key=key,
+            origin_runtime=runtime, timestamp=DAY0 + timedelta(minutes=n),
+            **kw)).context_node_id
+
+    def ask(self, lines=25, query="dark roast", **kw):
+        kw.setdefault("top_n", 20)
+        return self.engine.recall(query, now=DAY0, around=lines, **kw)
+
+    def text(self, lines=25, **kw):
+        return "\n--\n".join(p.text for p in self.ask(lines, **kw).passages)
+
+
+@pytest.fixture
+def m(tmp_path):
+    mem = Talk(tmp_path / "a.db")
+    yield mem
+    mem.store.close()
+
+
+def filler(n, word="Weather"):
+    return [(USER, f"{word} chatter number {i}") for i in range(n)]
+
+
+class TestOffByDefault:
+    def test_nothing_extra_is_read_or_returned(self, m, monkeypatch):
+        m.session((USER, LOVES), (ASSISTANT, "Noted"))
+        monkeypatch.setattr(around_module, "Surroundings", None)
+        assert m.engine.recall("dark roast", now=DAY0).passages is None
+
+    def test_the_results_are_the_same_with_it(self, m):
+        m.session(*filler(4), (USER, LOVES), *filler(4, "Garden"))
+        a, b = (m.engine.recall("dark roast", now=DAY0, around=n).results for n in (0, 25))
+        assert a == b and a
+
+
+class TestOneStoredConversation:
+    def test_lines_either_side_in_order(self, m):
+        m.session((ASSISTANT, "Which coffee should I order?"), (USER, LOVES),
+                  (ASSISTANT, "The two pound bag?"), (USER, "Yes, that one"))
+        assert m.text() == ("Assistant: Which coffee should I order?\nUser: I love dark roast.\n"
+                            "Assistant: The two pound bag?\nUser: Yes, that one")
+
+    def test_it_reaches_six_lines_and_no_further(self, m):
+        m.session(*filler(10, "Before"), (USER, LOVES), *filler(10, "After"))
+        lines = m.text().split("\n")
+        assert lines[0].endswith("number 4") and lines[-1].endswith("number 5")
+        assert len(lines) == 13
+
+    def test_the_nearest_lines_win_when_there_is_little_room(self, m):
+        m.session(*filler(5, "Before"), (USER, LOVES), *filler(5, "After"))
+        assert m.text(3) == ("User: Before chatter number 4\nUser: I love dark roast.\n"
+                             "User: After chatter number 0")
+
+    @pytest.mark.parametrize("room", [1, 2, 7, 13])
+    def test_never_more_lines_than_asked_for(self, m, room):
+        m.session(*filler(9), (USER, LOVES), *filler(9))
+        assert sum(len(p.text.split("\n")) for p in m.ask(room).passages) == room
+
+    def test_two_finds_close_together_share_a_passage(self, m):
+        m.session((USER, LOVES), (USER, "Nice day"), (USER, "I hate dark roast ice cream."))
+        found = m.ask().passages
+        assert len(found) == 1 and len(found[0].around) >= 2
+
+    def test_a_text_with_no_known_speakers(self, m):
+        m.pipeline.ingest(IngestionInput(
+            source_id="plain", content="Which coffee?\nI love dark roast.\nThe big bag",
+            timestamp=DAY0))
+        assert m.text() == "Which coffee?\nI love dark roast.\nThe big bag"
+
+    def test_a_claim_nobody_can_place_brings_nothing(self, m):
+        from revien.graph.schema import Node, NodeType
+        node = m.store.add_node(Node(node_type=NodeType.FACT, label="x", content="Reworded"))
+        assert around_module.Surroundings(m.store).passages([node.node_id], 25) == []
+
+    def test_a_very_long_line_is_cut_around_the_find(self, m):
+        m.session((USER, "word " * 400 + ". " + LOVES + " " + "more " * 400))
+        text = m.text()
+        assert LOVES in text and len(text) < around_module.LINE_CHARS + 10
+        assert text.startswith("...") and text.endswith("...")
+
+
+class TestMessageByMessage:
+    def test_the_messages_before_and_after(self, m):
+        m.turn(1, "Which coffee?", who=ASSISTANT)
+        m.turn(2, LOVES)
+        m.turn(3, "The big bag?", who=ASSISTANT)
+        assert m.text() == "Which coffee?\nI love dark roast.\nThe big bag?"
+
+    def test_another_chat_stays_out(self, m):
+        m.turn(1, "Secret of another chat", key="other")
+        m.turn(2, LOVES)
+        assert m.text() == LOVES
+
+    def test_the_same_key_in_another_program_is_another_chat(self, m):
+        m.turn(1, "Said to someone else", runtime="hermes")
+        m.turn(2, LOVES)
+        assert "someone else" not in m.text()
+
+    def test_no_session_no_neighbours(self, m):
+        m.turn(1, "Which coffee?", key=None)
+        m.turn(2, LOVES, key=None)
+        assert m.text() == LOVES
+
+    def test_a_recalled_message_brings_its_neighbours(self, m):
+        first = m.turn(1, "The kiln is broken again")
+        m.turn(2, "Try the blue fuse")
+        (found,) = around_module.Surroundings(m.store).passages([first], 25)
+        assert found.text == "The kiln is broken again\nTry the blue fuse"
+
+
+class TestWhatStaysOut:
+    def test_no_line_is_dropped_for_how_it_sounds(self, m):
+        m.session((USER, LOVES), (USER, "You can always count on me for support!"),
+                  (USER, "We got this!"))
+        assert "count on me" in m.text() and "[...]" not in m.text()
+
+    def test_an_archived_neighbour(self, m):
+        from revien.graph.archive import ConversationArchive
+        gone = m.turn(1, "Something put away")
+        m.turn(2, LOVES)
+        ConversationArchive(m.store, m.ops).archive(gone)
+        assert "put away" not in m.text()
+
+    def test_a_neighbour_from_a_filtered_source(self, m):
+        m.session((USER, LOVES), (USER, "Only here"), origin_runtime="codex")
+        assert "Only here" in m.text(source="codex")
+        assert m.ask(source="hermes").passages == []
+
+    def test_what_was_said_after_the_moment_asked_about(self, m):
+        m.turn(1, LOVES)
+        m.turn(600, "Said much later")
+        assert "much later" in m.text()
+        assert "much later" not in m.text(as_of=DAY0 + timedelta(minutes=5))
+
+    def test_facts_only_needs_the_owner(self, m):
+        m.session((USER, LOVES), (USER, "Nice day"))
+        token = set_policy(m.store, FACTS_ONLY)
+        with pytest.raises(OwnerOnly):
+            m.ask()
+        assert m.ask(owner_token=token).passages
+
+    def test_forgotten_words_are_gone_from_it(self, m):
+        m.session((USER, LOVES), (USER, "The code word is heron"))
+        assert "heron" in m.text()
+        node = next(n for n in m.store.list_nodes(limit=99) if "heron" in n.content
+                    and n.node_type.value == "context")
+        m.store.update_node(node.node_id, content=node.content.replace("heron", ""))
+        assert "heron" not in m.text()
+
+
+class TestFaces:
+    @pytest.mark.parametrize("bad", [-1, 101, True, "5"])
+    def test_bounds(self, bad):
+        with pytest.raises(ValidationError):
+            validate_recall("x", 5, around=bad)
+
+    def test_rest(self, m):
+        from fastapi.testclient import TestClient
+        from revien.daemon.server import create_app
+        path = m.store.db_path
+        m.session((USER, LOVES), (USER, "Nice day"))
+        with TestClient(create_app(db_path=str(path)), client=("127.0.0.1", 5)) as c:
+            ask = lambda **kw: c.post("/v1/recall", json={"query": "dark roast", **kw})
+            assert "passages" not in ask().json()
+            assert "Nice day" in ask(around=10).json()["passages"][0]["text"]
+            assert ask(around=500).status_code == 400
+            assert "Nice day" in ask(around=10, format="toon").text
+
+    def test_cli(self, m):
+        from click.testing import CliRunner
+        from revien.cli import main
+        m.session((USER, LOVES), (USER, "Nice day"))
+        run = lambda *a: CliRunner().invoke(
+            main, ["recall", "dark roast", "--db", str(m.store.db_path), *a]).output
+        assert "Nice day" not in run()
+        assert "Nice day" in run("--around", "10")
+        assert "Nice day" in run("--around", "10", "--json-output")

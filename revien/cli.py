@@ -569,6 +569,9 @@ def recall_mode(mode: Optional[str], assistant_names: tuple, person_names: tuple
 @click.option("--observations", "with_observations", is_flag=True,
               help="Gather what you said in several conversations into one "
                    "result, in your own words (see 'revien observations')")
+@click.option("--around", type=click.IntRange(0, 100), default=0,
+              help="Also show up to this many lines of the conversations "
+                   "around the results, word for word")
 @click.option("--review", is_flag=True,
               help="Say how each result stands (current, superseded, "
                    "unsettled, reprimand) and which words decided that")
@@ -580,7 +583,8 @@ def recall_mode(mode: Optional[str], assistant_names: tuple, person_names: tuple
                    "tokens for a consuming LLM); 'json' keeps the existing "
                    "behavior (human-readable, or JSON with --json-output)")
 def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
-           source: tuple, with_observations: bool, review: bool, json_output: bool,
+           source: tuple, with_observations: bool, around: int, review: bool,
+           json_output: bool,
            output_format: str):
     """Query Revien memory from the command line."""
     from datetime import datetime
@@ -615,11 +619,12 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
     engine = RetrievalEngine(store)
 
     try:
-        needs_owner = (as_of_dt is not None or review) and policy(store).facts_only
+        needs_owner = (as_of_dt is not None or review or around) and policy(store).facts_only
         try:
             response = engine.recall(
                 query, top_n=top, as_of=as_of_dt, source=source_filter,
                 include_observations=with_observations, review=review,
+                around=around,
                 owner_token=_owner_token() if needs_owner else None)
         except OwnerOnly as e:
             raise click.ClickException(str(e))
@@ -662,6 +667,8 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                 "semantic_active": response.semantic_active,
                 "semantic_note": response.semantic_note,
                 "skill_proposals": response.skill_proposals,
+                **({"passages": [p.to_dict() for p in response.passages]}
+                   if response.passages is not None else {}),
             }
             click.echo(serialize_recall(payload))
         elif json_output:
@@ -690,6 +697,8 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                 "nodes_examined": response.nodes_examined,
                 "retrieval_time_ms": response.retrieval_time_ms,
                 "skill_proposals": response.skill_proposals,
+                **({"passages": [p.to_dict() for p in response.passages]}
+                   if response.passages is not None else {}),
             }
             click.echo(json.dumps(output, indent=2))
         else:
@@ -719,6 +728,11 @@ def recall(query: str, top: int, db: Optional[str], as_of: Optional[str],
                     for q in r.standing["because"]:
                         click.echo(f"        because of: {q['quote']} ({q['speaker']})")
                 click.echo()
+
+            for p in response.passages or ():
+                said = said_date(p.to_dict()["recorded_at"], p.recorded_at_source) or "-"
+                click.echo(f"  Said around it ({said}):")
+                click.echo("      " + p.text.replace("\n", "\n      ") + "\n")
 
             if response.skill_proposals:
                 click.echo(f"{len(response.skill_proposals)} draft skill "
