@@ -161,6 +161,10 @@ class RecallRequest(BaseModel):
     # Answer with an observation where one holds the recalled claim, and give
     # the slots of the claims it shows to other memories.
     include_observations: bool = False
+    # Also hand over up to this many lines of the conversations around the
+    # results, in "passages" (docs/AROUND.md). 0 (default): response
+    # byte-identical. Needs the owner's token under facts_only.
+    around: int = 0
     # Say how each result stands (current, superseded, unsettled, reprimand)
     # and why. Under the facts_only recall policy this, as_of, tensions,
     # invalidated and context need the owner's token (X-Revien-Owner).
@@ -750,6 +754,7 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
                 query=request.query,
                 top_n=request.top_n,
                 min_score=request.min_score,
+                around=request.around,
             )
         except ValidationError as e:
             raise HTTPException(400, str(e))
@@ -774,6 +779,7 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             include_tensions=request.include_tensions,
             include_observations=request.include_observations,
             review=request.review,
+            around=request.around,
             owner_token=http_request.headers.get(OWNER_HEADER),
             as_of=as_of,
             source=request.source,
@@ -824,6 +830,8 @@ def create_app(db_path: Optional[str] = None) -> FastAPI:
             # Skills leg D2: draft engine-origin skill proposals relevant to
             # this query. Always present, possibly [].
             "skill_proposals": response.skill_proposals,
+            **({"passages": [p.to_dict() for p in response.passages]}
+               if response.passages is not None else {}),
         }
         from revien.usage.observer import usage_mode
 

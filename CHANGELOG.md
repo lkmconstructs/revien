@@ -5,6 +5,12 @@ All notable changes to Revien are documented here. Format follows
 
 ## [Unreleased]
 
+### Added: the conversation around a find
+- `around` on `/v1/recall`, `RetrievalEngine.recall()` and the MCP recall tool, and `revien recall --around N`, also return up to N lines of the stored conversations around the results, word for word, in `passages`. Off by default, and without it recall and every response are unchanged. The results are the same with it.
+- Works for a session stored as one text and for a chat captured message by message under one session key.
+- Leaves out archived conversations and those a source filter or `as_of` excludes. Under `facts_only` it needs the owner's token.
+- Rules and limits: `docs/AROUND.md`. Tests: `tests/test_around.py`.
+
 ### Fixed: "I don't like dark roast" was filed under "I love dark roast"
 - **What was wrong.** A claim's label is often only its topic, and dedup compared labels. So "I don't like dark roast" became one more mention of "I love dark roast", "Never use semicolons" of "Always use semicolons", and the claim that came second was not kept (the stored conversation still had it). The guard against this covered near-identical labels, not identical ones.
 - **Some were turned round before that.** The extractor's patterns start at the verb: "I didn't like dark roast" was stored as "like dark roast", and "we stopped using Redis" as "using Redis". A match now takes the start of its clause along when what stands there turns it round.

@@ -33,6 +33,8 @@ VALID_CONTENT_TYPES = frozenset({"conversation", "document", "note", "code"})
 # edge REJECTS out-of-range values instead of silently reshaping the request.
 TOP_N_MIN = 1
 TOP_N_MAX = 20
+# Lines of surrounding conversation (retrieval/around.py has the same bound).
+AROUND_MAX = 100
 
 
 class ValidationError(ValueError):
@@ -96,6 +98,7 @@ def validate_recall(
     query: str,
     top_n: int,
     min_score: Optional[float] = None,
+    around: int = 0,
 ) -> None:
     """Validate a recall request.
 
@@ -104,8 +107,13 @@ def validate_recall(
       - ``TOP_N_MIN <= top_n <= TOP_N_MAX`` — out-of-range is rejected at the
         edge (no clamping, no negative-slice surprises); the engine's internal
         clamp remains as a second belt for direct callers.
+      - ``around`` between 0 (off) and :data:`AROUND_MAX`.
       - ``min_score >= 0`` when provided (surfaces without the knob pass None).
     """
+    if isinstance(around, bool) or not isinstance(around, int) or not (
+            0 <= around <= AROUND_MAX):
+        raise ValidationError(
+            f"Invalid around (integer 0-{AROUND_MAX} expected): {around!r}")
     if not (query or "").strip():
         raise ValidationError("Invalid query (non-blank text expected)")
     # Type-strictness note: the isinstance/bool checks below are belt for

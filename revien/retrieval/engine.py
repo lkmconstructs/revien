@@ -181,6 +181,9 @@ class RetrievalResponse:
     # origin_source/project_key on RetrievalResult. See
     # revien/skills/proposals.py:matching_proposals for the match rule.
     skill_proposals: List[Dict[str, Any]] = field(default_factory=list)
+    # Lines of the conversations around the results (retrieval/around.py),
+    # only with recall(around=N). None when it was not asked for.
+    passages: Optional[List[Any]] = None
 
 
 class RetrievalEngine:
@@ -445,6 +448,7 @@ class RetrievalEngine:
         include_observations: bool = False,
         review: bool = False,
         owner_token: Optional[str] = None,
+        around: int = 0,
     ) -> RetrievalResponse:
         """
         Query the memory graph and return ranked results.
@@ -453,7 +457,7 @@ class RetrievalEngine:
         process (revien/recall_policy.py), which no argument of this method
         changes. Under ``facts_only`` a plain recall returns current facts,
         and one that asks for more (as_of, include_invalidated,
-        include_context, include_tensions, debug, review) raises OwnerOnly
+        include_context, include_tensions, debug, review, around) raises OwnerOnly
         unless ``owner_token`` is the owner's.
 
         review: say on each result how it stands (current, superseded,
@@ -463,6 +467,11 @@ class RetrievalEngine:
         answer with the observation in its place, and drop the other claims
         it shows. Ignored with as_of or include_invalidated: an observation
         says what stands now.
+
+        around: also hand over up to this many lines of the stored
+        conversations around the results, word for word, in
+        ``response.passages`` (docs/AROUND.md). The results are the same
+        with it as without it. 0 (default): nothing extra is read.
 
         exclude_node_types: node type values to leave out of the results
         (None or empty: no filtering). An unknown type raises ValueError.
@@ -524,7 +533,7 @@ class RetrievalEngine:
         rules = recall_policy(self.store)
         facts_only = rules.facts_only
         if facts_only and (as_of is not None or include_invalidated or include_context
-                           or include_tensions or debug or review):
+                           or include_tensions or debug or review or around):
             require_owner(self.store, owner_token)
             facts_only = False
         # Honest bound, not a silent lie: the old min(top_n, 20) quietly
@@ -1097,6 +1106,14 @@ class RetrievalEngine:
             for r in top_results:
                 r.standing = stands.get(r.node_id)
 
+        passages = None
+        if around > 0:
+            from .around import AROUND_MAX, Surroundings
+
+            passages = Surroundings(
+                self.store, source_filter, as_of,
+            ).passages([r.node_id for r in top_results], min(around, AROUND_MAX))
+
         # 6. Touch retrieved nodes (update access tracking). Env-gated
         # (REVIEN_TOUCH_ON_RECALL=0 disables) because this is the frequency
         # feedback loop: being RETURNED bumps access_count, which raises the
@@ -1153,6 +1170,7 @@ class RetrievalEngine:
         return RetrievalResponse(
             query=query,
             results=top_results,
+            passages=passages,
             nodes_examined=nodes_examined,
             retrieval_time_ms=round(elapsed_ms, 2),
             neural_active=self.neural_enabled and self.neural_scorer.is_neural,
